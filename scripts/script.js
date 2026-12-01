@@ -52,6 +52,7 @@
   initAccordion();
   initMobileMenu();
   initYear();
+  initYooKassaPaymentReturn();
   loadCatalog();
 
   function createOrderRequestId() {
@@ -414,6 +415,10 @@
     const orderForm = document.getElementById('orderForm');
     const orderFormStatus = document.getElementById('orderFormStatus');
     const orderSubmit = document.getElementById('orderSubmit');
+    const orderModalTitle = document.getElementById('order-modal-title');
+    const orderTestNotice = document.getElementById('orderTestNotice');
+    const isYooKassaTestMode =
+      new URLSearchParams(window.location.search).get('yk_test') === '1';
 
     if (!orderCart || !orderForm || orderFormInitialized) return;
 
@@ -772,6 +777,16 @@
       setBodyScrollLock(SCROLL_LOCKS.ORDER_MODAL, true);
       document.getElementById('orderName').focus();
 
+      if (isYooKassaTestMode) {
+        if (orderModalTitle) orderModalTitle.textContent = 'Тестовое оформление';
+        if (orderTestNotice) orderTestNotice.hidden = false;
+        orderSubmit.textContent = 'Перейти к тестовой оплате';
+      } else {
+        if (orderModalTitle) orderModalTitle.textContent = 'Оформить заявку';
+        if (orderTestNotice) orderTestNotice.hidden = true;
+        orderSubmit.textContent = 'Отправить заявку';
+      }
+
       if (CONFIG.TURNSTILE_SITE_KEY) {
         initializeTurnstileWidget().catch((error) => {
           console.error('Turnstile initialization failed:', error);
@@ -961,16 +976,24 @@
         activeRequestFingerprint = requestFingerprint;
       }
 
-      payload.requestId = activeRequestId;
+      if (isYooKassaTestMode) {
+        payload.action = 'create_yookassa_payment';
+        payload.request_id = activeRequestId;
+        payload.turnstile_token = turnstileToken;
+      } else {
+        payload.requestId = activeRequestId;
 
-      if (turnstileToken) {
-        payload.turnstileToken = turnstileToken;
+        if (turnstileToken) {
+          payload.turnstileToken = turnstileToken;
+        }
       }
 
       orderSubmit.disabled = true;
       orderSubmit.classList.add('is-loading');
       orderSubmit.setAttribute('aria-busy', 'true');
-      orderSubmit.textContent = 'Отправляем';
+      orderSubmit.textContent = isYooKassaTestMode
+        ? 'Создаём тестовый платёж'
+        : 'Отправляем';
       setFormStatus('', '');
 
       const controller = new AbortController();
@@ -990,7 +1013,25 @@
         });
 
         const result = await response.json().catch(() => null);
-        if (!response.ok || !result?.success) throw new Error('Request failed');
+        if (!response.ok || !result?.success) {
+          throw new Error(result?.message || result?.error || 'Request failed');
+        }
+
+        if (isYooKassaTestMode) {
+          const payment = result.payment;
+
+          if (payment && payment.status === 'succeeded') {
+            setFormStatus('Этот тестовый платёж уже завершён.', 'success');
+            return;
+          }
+
+          if (!payment || !payment.confirmation_url) {
+            throw new Error('Не удалось получить ссылку на тестовую оплату. Обновите страницу и попробуйте снова.');
+          }
+
+          window.location.assign(payment.confirmation_url);
+          return;
+        }
 
         setFormStatus('Заявка отправлена. Мы свяжемся с вами.', 'success');
         orderForm.reset();
@@ -1003,7 +1044,15 @@
         if (error.name === 'AbortError') {
           setFormStatus('Сервис не ответил вовремя. Проверьте соединение и попробуйте ещё раз.', 'error');
         } else {
-          setFormStatus('Не удалось отправить заявку. Попробуйте ещё раз или свяжитесь с нами по телефону.', 'error');
+          const fallbackMessage = isYooKassaTestMode
+            ? 'Не удалось создать тестовый платёж. Попробуйте ещё раз.'
+            : 'Не удалось отправить заявку. Попробуйте ещё раз или свяжитесь с нами по телефону.';
+          setFormStatus(
+            error.message && error.message !== 'Request failed'
+              ? error.message
+              : fallbackMessage,
+            'error'
+          );
         }
       } finally {
         window.clearTimeout(timeoutId);
@@ -1011,12 +1060,127 @@
         orderSubmit.disabled = false;
         orderSubmit.classList.remove('is-loading');
         orderSubmit.removeAttribute('aria-busy');
-        orderSubmit.textContent = 'Отправить заявку';
+        orderSubmit.textContent = isYooKassaTestMode
+          ? 'Перейти к тестовой оплате'
+          : 'Отправить заявку';
       }
     });
 
     loadCart();
     renderCart();
+  }
+
+
+  function initYooKassaPaymentReturn() {
+    const params = new URLSearchParams(window.location.search);
+    const orderId = params.get('order_id');
+    const statusToken = params.get('payment_status_token');
+
+    if (!orderId || !statusToken) return;
+
+    const container = document.getElementById('paymentResult');
+    const message = document.getElementById('paymentResultMessage');
+    const closeButton = document.getElementById('paymentResultClose');
+
+    if (!container || !message) return;
+
+    container.hidden = false;
+    message.textContent = 'Проверяем статус тестового платежа…';
+
+    if (closeButton) {
+      closeButton.addEventListener('click', () => {
+        container.hidden = true;
+      });
+    }
+
+    // Remove the one-time status token from the visible URL and browser history.
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('order_id');
+    cleanUrl.searchParams.delete('payment_status_token');
+    window.history.replaceState(
+      window.history.state,
+      document.title,
+      cleanUrl.pathname + cleanUrl.search + cleanUrl.hash
+    );
+
+    let attempts = 0;
+
+    function requestStatus() {
+      attempts += 1;
+
+      const callbackName =
+        'eHookahPaymentStatus_' + Date.now() + '_' + attempts;
+      const script = document.createElement('script');
+      const url = new URL(CONFIG.CATALOG_ENDPOINT);
+      let finished = false;
+      let timeoutId = null;
+
+      function cleanup() {
+        if (finished) return;
+        finished = true;
+        if (timeoutId) window.clearTimeout(timeoutId);
+        delete window[callbackName];
+        script.remove();
+      }
+
+      function showStatus(result) {
+        cleanup();
+
+        if (!result || !result.success || !result.payment) {
+          message.textContent = 'Не удалось проверить статус платежа. Обновите страницу позже.';
+          return;
+        }
+
+        const payment = result.payment;
+        const amount = new Intl.NumberFormat('ru-RU', {
+          style: 'currency',
+          currency: payment.currency || 'RUB'
+        }).format(Number(payment.amount || 0));
+
+        if (payment.status === 'succeeded') {
+          message.textContent =
+            'Тестовый платёж подтверждён на сумму ' + amount +
+            '. Реальные деньги не списаны.';
+          container.classList.add('is-success');
+          return;
+        }
+
+        if (payment.status === 'canceled') {
+          message.textContent =
+            'Тестовый платёж отменён или не завершён. Средства не списаны.';
+          container.classList.add('is-error');
+          return;
+        }
+
+        if (attempts < 5) {
+          message.textContent = 'Платёж ещё обрабатывается. Проверяем статус…';
+          window.setTimeout(requestStatus, 2000);
+          return;
+        }
+
+        message.textContent =
+          'Статус платежа пока не подтверждён. Проверьте его позже.';
+      }
+
+      window[callbackName] = showStatus;
+      url.searchParams.set('action', 'yookassa_payment_status');
+      url.searchParams.set('order_id', orderId);
+      url.searchParams.set('status_token', statusToken);
+      url.searchParams.set('callback', callbackName);
+
+      script.src = url.toString();
+      script.onerror = function() {
+        showStatus(null);
+      };
+
+      timeoutId = window.setTimeout(function() {
+        showStatus(null);
+      }, 12000);
+
+      document.head.appendChild(script);
+    }
+
+    requestStatus();
   }
 
   function initYear() {
