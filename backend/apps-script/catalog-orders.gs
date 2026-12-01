@@ -583,7 +583,7 @@ function isValidCatalogProduct(product) {
   if (!product['Описание']) return false;
   if (!Number.isFinite(product['Цена, BYN'])) return false;
   if (product['Цена, BYN'] < 0) return false;
-  if (!product['Статус']) return false;
+  if (!['В наличии', 'Нет в наличии', 'Под заказ'].includes(product['Статус'])) return false;
   if (!product['Фото товара']) return false;
   if (!product['Фото комплектации']) return false;
   if (!Number.isFinite(product['Порядок'])) return false;
@@ -630,9 +630,13 @@ function parsePrice(value) {
       : NaN;
   }
 
-  const normalized = String(value || '')
+  const normalized = String(value === null || value === undefined ? '' : value)
     .replace(/\s/g, '')
     .replace(',', '.');
+
+  if (!normalized) {
+    return NaN;
+  }
 
   const price = Number(normalized);
 
