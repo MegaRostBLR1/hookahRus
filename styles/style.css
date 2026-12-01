@@ -473,6 +473,10 @@ section {
   text-align: left;
 }
 
+.catalog-retry-btn {
+  margin-top: var(--space-xs);
+}
+
 .catalog-message__loading::after {
   content: ".";
   display: inline-block;
