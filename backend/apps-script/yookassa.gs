@@ -195,9 +195,19 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
       'post', '/payments', paymentRequest, idempotenceKey, config
     );
 
+    var responseAmountMatches = response.amount &&
+      Number(response.amount.value).toFixed(2) === Number(amount).toFixed(2) &&
+      response.amount.currency === config.currency;
+    var responseMetadataMatches = response.metadata &&
+      String(response.metadata.order_id || '') === orderId &&
+      String(response.metadata.request_id || '') === requestId;
+
     if (!response.id || !response.confirmation ||
-        !response.confirmation.confirmation_url || response.test !== true) {
-      throw new Error('Unexpected or non-test YooKassa payment response.');
+        !response.confirmation.confirmation_url ||
+        response.test !== true ||
+        !responseAmountMatches ||
+        !responseMetadataMatches) {
+      throw new Error('Unexpected, mismatched or non-test YooKassa payment response.');
     }
 
     var row = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
@@ -349,7 +359,7 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
   );
 
   var amountMatches = payment.amount &&
-    String(payment.amount.value) === String(row[5]) &&
+    Number(payment.amount.value).toFixed(2) === Number(row[5]).toFixed(2) &&
     payment.amount.currency === String(row[6]);
 
   if (!payment.metadata ||
