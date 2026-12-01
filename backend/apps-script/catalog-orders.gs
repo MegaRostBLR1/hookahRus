@@ -14,6 +14,9 @@ const CONFIG = {
   ORDER_RATE_LIMIT_MAX: 5,
   ORDER_RATE_LIMIT_WINDOW_SECONDS: 600,
   ORDER_REQUEST_ID_HEADER: 'ID запроса',
+  TURNSTILE_VERIFY_URL: 'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+  TURNSTILE_ACTION: 'order_submit',
+  TURNSTILE_MAX_TOKEN_LENGTH: 2048,
 
   // Заголовки листа "Каталог".
   CATALOG_HEADERS: [
@@ -160,6 +163,10 @@ function doPost(e) {
       });
     }
 
+    if (isTurnstileEnabled_()) {
+      verifyTurnstileToken_(payload.turnstileToken);
+    }
+
     const requestId = validation.requestId || createRequestId_();
     const existingOrderId = getSavedOrderIdByRequestId_(requestId);
 
@@ -203,6 +210,140 @@ function doPost(e) {
         : 'Не удалось обработать заявку. Попробуйте позже.'
     });
   }
+}
+
+
+/**
+ * Turnstile is activated explicitly after both client and server keys
+ * have been configured. Missing credentials while enabled always fail closed.
+ */
+function isTurnstileEnabled_() {
+  return PropertiesService
+    .getScriptProperties()
+    .getProperty('TURNSTILE_ENABLED') === 'true';
+}
+
+
+/**
+ * Validates a one-time Turnstile token with Cloudflare Siteverify.
+ * The secret key is read only from Script Properties.
+ */
+function verifyTurnstileToken_(token) {
+  const responseToken = typeof token === 'string'
+    ? token.trim()
+    : '';
+
+  if (
+    !responseToken ||
+    responseToken.length > CONFIG.TURNSTILE_MAX_TOKEN_LENGTH
+  ) {
+    throw createPublicError_(
+      'Подтвердите проверку безопасности и попробуйте снова.'
+    );
+  }
+
+  const properties = PropertiesService.getScriptProperties();
+  const secret = String(
+    properties.getProperty('TURNSTILE_SECRET_KEY') || ''
+  ).trim();
+
+  const allowedHostnames = String(
+    properties.getProperty('TURNSTILE_ALLOWED_HOSTNAMES') || ''
+  )
+    .split(',')
+    .map(function(hostname) {
+      return hostname.trim().toLowerCase();
+    })
+    .filter(Boolean);
+
+  if (!secret || allowedHostnames.length === 0) {
+    console.error(
+      'Turnstile is enabled, but TURNSTILE_SECRET_KEY or TURNSTILE_ALLOWED_HOSTNAMES is missing.'
+    );
+
+    throw createPublicError_(
+      'Проверка безопасности временно недоступна. Попробуйте позже.'
+    );
+  }
+
+  let response;
+
+  try {
+    response = UrlFetchApp.fetch(
+      CONFIG.TURNSTILE_VERIFY_URL,
+      {
+        method: 'post',
+        contentType: 'application/json',
+        payload: JSON.stringify({
+          secret: secret,
+          response: responseToken
+        }),
+        muteHttpExceptions: true,
+        timeoutSeconds: 10
+      }
+    );
+  } catch (error) {
+    console.error('Turnstile Siteverify request failed:', error);
+
+    throw createPublicError_(
+      'Не удалось проверить безопасность. Попробуйте позже.'
+    );
+  }
+
+  const statusCode = response.getResponseCode();
+  let result;
+
+  try {
+    result = JSON.parse(response.getContentText());
+  } catch (error) {
+    console.error('Turnstile returned an invalid response. HTTP ' + statusCode);
+
+    throw createPublicError_(
+      'Проверка безопасности временно недоступна. Попробуйте позже.'
+    );
+  }
+
+  if (statusCode < 200 || statusCode >= 300 || !result || result.success !== true) {
+    const errorCodes = result && Array.isArray(result['error-codes'])
+      ? result['error-codes'].join(', ')
+      : 'unknown';
+
+    console.warn('Turnstile token rejected:', errorCodes);
+
+    throw createPublicError_(
+      'Проверка безопасности не пройдена. Пройдите её ещё раз.'
+    );
+  }
+
+  const hostname = String(result.hostname || '').trim().toLowerCase();
+
+  if (!allowedHostnames.includes(hostname)) {
+    console.warn('Turnstile hostname mismatch:', hostname || 'missing');
+
+    throw createPublicError_(
+      'Проверка безопасности не пройдена. Обновите страницу и попробуйте снова.'
+    );
+  }
+
+  if (result.action !== CONFIG.TURNSTILE_ACTION) {
+    console.warn('Turnstile action mismatch:', result.action || 'missing');
+
+    throw createPublicError_(
+      'Проверка безопасности не пройдена. Обновите страницу и попробуйте снова.'
+    );
+  }
+
+  return true;
+}
+
+
+/**
+ * Creates an error safe to return to the public form.
+ */
+function createPublicError_(message) {
+  const error = new Error(message);
+  error.isPublic = true;
+  return error;
 }
 
 
@@ -857,11 +998,9 @@ function buildOrder(payload, catalog) {
     const product = catalogMap[id];
 
     if (!product || !isProductAvailable(product)) {
-      const error = new Error(
+      throw createPublicError_(
         'Один из товаров больше недоступен. Обновите каталог и попробуйте снова.'
       );
-      error.isPublic = true;
-      throw error;
     }
 
     const price = product['Цена, RUB'];

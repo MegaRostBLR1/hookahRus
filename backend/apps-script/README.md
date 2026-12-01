@@ -93,9 +93,23 @@
 - Доступ к общей записи защищён `LockService.getScriptLock()`, чтобы параллельные запросы не конфликтовали при проверке повторов и добавлении строк.
 - Служебный столбец `ID запроса` добавляется в конец листа `Заказы` автоматически и скрывается. Не удаляйте его: он нужен для защиты от повторной отправки.
 - Текстовые поля формы экранируются перед записью в таблицу, чтобы пользовательский ввод не превращался в формулу Google Sheets.
+- Cloudflare Turnstile проверяется сервером через Siteverify, когда включён флаг `TURNSTILE_ENABLED=true`. Frontend передаёт одноразовый токен, backend проверяет `success`, hostname и action `order_submit`. При ошибке проверки или конфигурации запрос отклоняется (fail closed).
+- Повтор запроса с тем же `requestId` сохраняет идемпотентность, но каждая новая HTTP-попытка должна содержать новый Turnstile token: токены одноразовые и действуют 5 минут.
 - Непредвиденные серверные ошибки возвращают общее сообщение; подробности остаются только в журнале выполнения Apps Script.
 
-Ограничение по номеру телефона — дополнительный барьер, а не полноценная защита от автоматизированного спама: CacheService может досрочно вытеснять записи, а злоумышленник может использовать разные номера. Honeypot также можно обойти. Перед широкой публичной эксплуатацией рекомендуется добавить Cloudflare Turnstile (проверка токена на сервере через Siteverify) или аналогичную CAPTCHA. Не считайте CORS или скрытый URL защитой от прямых запросов к публичному Web App.
+Ограничение по номеру телефона остаётся дополнительным барьером: CacheService может досрочно вытеснять записи, а злоумышленник может использовать разные номера. Honeypot также можно обойти. Turnstile усиливает защиту формы, но не является гарантией от всех видов злоупотреблений. Не считайте CORS или скрытый URL защитой от прямых запросов к публичному Web App.
+
+### Настройка Cloudflare Turnstile
+
+1. Создайте в Cloudflare Turnstile виджет типа **Managed** и укажите точные hostname сайта (например, `example.com` и `www.example.com`, если используются оба).
+2. Вставьте публичный Sitekey в `CONFIG.TURNSTILE_SITE_KEY` файла `scripts/script.js`. Sitekey не является секретом.
+3. В Apps Script → **Project Settings → Script Properties** добавьте `TURNSTILE_SECRET_KEY` (Secret Key из Cloudflare).
+4. Добавьте `TURNSTILE_ALLOWED_HOSTNAMES` — список точных hostname через запятую, без `https://`, пути и завершающего `/`.
+5. После публикации frontend и установки обоих ключей установите `TURNSTILE_ENABLED=true` и обновите существующее Web App deployment.
+
+`TURNSTILE_ENABLED` по умолчанию выключен для безопасного поэтапного развертывания. Пока он выключен, текущая форма продолжает работать по прежней схеме и Turnstile не считается активной защитой. После включения отсутствие секрета, hostname или валидного токена блокирует заказ.
+
+Используется Cloudflare [Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) и программный [explicit rendering](https://developers.cloudflare.com/turnstile/get-started/client-side-rendering/), поскольку форма заказа находится внутри скрываемого модального окна. Не передавайте Secret Key в frontend, GitHub или чат.
 
 У Google Apps Script есть квоты на выполнение, отправку Email и вызовы сервисов. При росте трафика отслеживайте ошибки и квоты; при превышении лимитов заявки могут временно перестать обрабатываться. Смотрите актуальные лимиты в [документации Google Apps Script](https://developers.google.com/apps-script/guides/services/quotas).
 
@@ -111,6 +125,9 @@
 | `TELEGRAM_BOT_TOKEN` | Токен бота Telegram |
 | `TELEGRAM_CHAT_ID` | ID чата/получателя уведомлений |
 | `NOTIFICATION_EMAIL` | Email для уведомлений о заявках |
+| `TURNSTILE_SECRET_KEY` | Приватный Secret Key виджета Cloudflare Turnstile |
+| `TURNSTILE_ALLOWED_HOSTNAMES` | Точные hostname сайта через запятую, без протокола и пути |
+| `TURNSTILE_ENABLED` | Строго `true` для включения обязательной серверной проверки; по умолчанию выключено |
 
 Секреты Telegram и другие ключи интеграций храните только в Script Properties. Не добавляйте их в GitHub, HTML, JavaScript фронтенда или URL.
 

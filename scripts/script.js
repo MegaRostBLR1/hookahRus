@@ -37,6 +37,8 @@
 
   const CONFIG = {
     CATALOG_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxTLMCJqcl5Aro0ye4oQoS8JnzjZqV8eg4Yu-i_z7BR8Ouy29E2v1Sv69YUi6Bl-cJ9Cw/exec',
+    // Public Cloudflare Turnstile sitekey. Keep empty until the widget is created.
+    TURNSTILE_SITE_KEY: '',
     CART_STORAGE_KEY: 'e-hookah-cart',
     MAX_QUANTITY: 99,
     CATALOG_TIMEOUT_MS: 15000,
@@ -421,6 +423,106 @@
     let isCartOpen = false;
     let activeRequestId = '';
     let activeRequestFingerprint = '';
+    let turnstileApiPromise = null;
+    let turnstileWidgetPromise = null;
+    let turnstileWidgetId = null;
+
+    const turnstileContainer = document.getElementById('orderTurnstile');
+    const turnstileError = document.getElementById('orderTurnstileError');
+
+    function setTurnstileError(message = '') {
+      if (turnstileError) turnstileError.textContent = message;
+    }
+
+    function loadTurnstileApi() {
+      if (window.turnstile) return Promise.resolve(window.turnstile);
+      if (turnstileApiPromise) return turnstileApiPromise;
+
+      turnstileApiPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        script.async = true;
+        script.defer = true;
+
+        script.onload = () => {
+          if (window.turnstile) {
+            resolve(window.turnstile);
+          } else {
+            reject(new Error('Turnstile API did not initialize.'));
+          }
+        };
+
+        script.onerror = () => {
+          script.remove();
+          reject(new Error('Turnstile API failed to load.'));
+        };
+
+        document.head.appendChild(script);
+      }).catch((error) => {
+        turnstileApiPromise = null;
+        throw error;
+      });
+
+      return turnstileApiPromise;
+    }
+
+    function resetTurnstileWidget() {
+      if (turnstileWidgetId === null || !window.turnstile) return;
+
+      try {
+        window.turnstile.reset(turnstileWidgetId);
+      } catch (error) {
+        console.warn('Unable to reset Turnstile widget:', error);
+      }
+
+      setTurnstileError('');
+    }
+
+    function initializeTurnstileWidget() {
+      if (!CONFIG.TURNSTILE_SITE_KEY) return Promise.resolve();
+
+      if (!turnstileContainer) {
+        return Promise.reject(new Error('Turnstile container is missing.'));
+      }
+
+      if (turnstileWidgetId !== null) {
+        resetTurnstileWidget();
+        return Promise.resolve();
+      }
+
+      if (turnstileWidgetPromise) return turnstileWidgetPromise;
+
+      turnstileWidgetPromise = loadTurnstileApi()
+        .then((turnstile) => {
+          if (orderModal.hidden) {
+            turnstileWidgetPromise = null;
+            return;
+          }
+
+          if (turnstileWidgetId !== null) return;
+
+          turnstileWidgetId = turnstile.render(turnstileContainer, {
+            sitekey: CONFIG.TURNSTILE_SITE_KEY,
+            action: 'order_submit',
+            theme: 'auto',
+            size: 'flexible',
+            callback: () => setTurnstileError(''),
+            'expired-callback': () => {
+              setTurnstileError('Проверка истекла. Пройдите её ещё раз.');
+            },
+            'error-callback': () => {
+              setTurnstileError('Не удалось загрузить проверку. Проверьте соединение и попробуйте снова.');
+            }
+          });
+        })
+        .catch((error) => {
+          turnstileWidgetPromise = null;
+          throw error;
+        });
+
+      return turnstileWidgetPromise;
+    }
 
     function loadCart() {
       try {
@@ -669,10 +771,18 @@
       orderModal.hidden = false;
       setBodyScrollLock(SCROLL_LOCKS.ORDER_MODAL, true);
       document.getElementById('orderName').focus();
+
+      if (CONFIG.TURNSTILE_SITE_KEY) {
+        initializeTurnstileWidget().catch((error) => {
+          console.error('Turnstile initialization failed:', error);
+          setTurnstileError('Не удалось загрузить проверку безопасности. Попробуйте обновить страницу.');
+        });
+      }
     }
 
     function closeModal() {
       orderModal.hidden = true;
+      resetTurnstileWidget();
       setBodyScrollLock(SCROLL_LOCKS.ORDER_MODAL, false);
       if (lastFocusedElement) lastFocusedElement.focus();
     }
@@ -804,6 +914,33 @@
         return;
       }
 
+      let turnstileToken = '';
+
+      if (CONFIG.TURNSTILE_SITE_KEY) {
+        if (turnstileWidgetId === null) {
+          try {
+            await initializeTurnstileWidget();
+          } catch (error) {
+            console.error('Turnstile initialization failed:', error);
+            setTurnstileError('Не удалось загрузить проверку безопасности. Попробуйте обновить страницу.');
+            return;
+          }
+        }
+
+        try {
+          turnstileToken = window.turnstile && turnstileWidgetId !== null
+            ? window.turnstile.getResponse(turnstileWidgetId)
+            : '';
+        } catch (error) {
+          turnstileToken = '';
+        }
+
+        if (!turnstileToken) {
+          setTurnstileError('Подтвердите проверку безопасности перед отправкой заявки.');
+          return;
+        }
+      }
+
       const formData = new FormData(orderForm);
       const payload = {
         website: String(formData.get('fax_number') || '').trim(),
@@ -825,6 +962,10 @@
       }
 
       payload.requestId = activeRequestId;
+
+      if (turnstileToken) {
+        payload.turnstileToken = turnstileToken;
+      }
 
       orderSubmit.disabled = true;
       orderSubmit.classList.add('is-loading');
@@ -866,6 +1007,7 @@
         }
       } finally {
         window.clearTimeout(timeoutId);
+        resetTurnstileWidget();
         orderSubmit.disabled = false;
         orderSubmit.classList.remove('is-loading');
         orderSubmit.removeAttribute('aria-busy');
