@@ -1201,6 +1201,14 @@ section {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+.order-form__trap {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
 .order-form {
   display: flex;
   flex-direction: column;
