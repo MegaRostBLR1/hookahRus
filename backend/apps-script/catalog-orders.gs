@@ -60,6 +60,11 @@ const CONFIG = {
  */
 function doGet(e) {
   try {
+    if (typeof ykRouteGet_ === 'function') {
+      const paymentResponse = ykRouteGet_(e);
+      if (paymentResponse) return paymentResponse;
+    }
+
     const catalog = getCatalog();
 
     const callback =
@@ -104,6 +109,11 @@ function doGet(e) {
  */
 function doPost(e) {
   try {
+    if (typeof ykRoutePost_ === 'function') {
+      const paymentResponse = ykRoutePost_(e);
+      if (paymentResponse) return paymentResponse;
+    }
+
     if (!e || !e.postData || !e.postData.contents) {
       return createJsonResponse({
         success: false,
