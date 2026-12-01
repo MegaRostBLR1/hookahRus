@@ -52,6 +52,18 @@
   initYear();
   loadCatalog();
 
+  function createOrderRequestId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID().replace(/-/g, '');
+    }
+
+    return (
+      Date.now().toString(36) +
+      Math.random().toString(36).slice(2) +
+      Math.random().toString(36).slice(2)
+    );
+  }
+
   function getStatusClass(status) {
     return status === 'В наличии' ? 'available' : 'none';
   }
@@ -407,6 +419,8 @@
     const cart = new Map();
     let lastFocusedElement = null;
     let isCartOpen = false;
+    let activeRequestId = '';
+    let activeRequestFingerprint = '';
 
     function loadCart() {
       try {
@@ -792,6 +806,7 @@
 
       const formData = new FormData(orderForm);
       const payload = {
+        website: String(formData.get('fax_number') || '').trim(),
         items: items.map((item) => ({
           id: item.id,
           quantity: item.quantity
@@ -801,6 +816,15 @@
         address: String(formData.get('address') || '').trim(),
         comment: String(formData.get('comment') || '').trim()
       };
+
+      const requestFingerprint = JSON.stringify(payload);
+
+      if (!activeRequestId || activeRequestFingerprint !== requestFingerprint) {
+        activeRequestId = createOrderRequestId();
+        activeRequestFingerprint = requestFingerprint;
+      }
+
+      payload.requestId = activeRequestId;
 
       orderSubmit.disabled = true;
       orderSubmit.classList.add('is-loading');
@@ -829,6 +853,8 @@
 
         setFormStatus('Заявка отправлена. Мы свяжемся с вами.', 'success');
         orderForm.reset();
+        activeRequestId = '';
+        activeRequestFingerprint = '';
         clearCart();
 
         window.setTimeout(closeModal, 3000);

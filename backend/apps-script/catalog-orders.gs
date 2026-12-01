@@ -1,7 +1,4 @@
 const CONFIG = {
-  // ID Google Таблицы.
-  SPREADSHEET_ID: '10wd4b2Pira_PwglGBSAM7fmhX-TAM6y5tcaipFyBvvc',
-
   // Названия листов.
   CATALOG_SHEET_NAME: 'Каталог',
   ORDERS_SHEET_NAME: 'Заказы',
@@ -9,9 +6,14 @@ const CONFIG = {
   // Максимальное количество одного товара.
   MAX_QUANTITY: 99,
 
-  // Максимальное количество товаров
-  // во всём заказе.
+  // Максимальное количество товаров во всём заказе.
   MAX_TOTAL_QUANTITY: 99,
+
+  // Ограничения публичного API.
+  MAX_REQUEST_BODY_LENGTH: 16000,
+  ORDER_RATE_LIMIT_MAX: 5,
+  ORDER_RATE_LIMIT_WINDOW_SECONDS: 600,
+  ORDER_REQUEST_ID_HEADER: 'ID запроса',
 
   // Заголовки листа "Каталог".
   CATALOG_HEADERS: [
@@ -121,14 +123,31 @@ function doPost(e) {
       });
     }
 
+    const requestBody = String(e.postData.contents);
+
+    if (requestBody.length > CONFIG.MAX_REQUEST_BODY_LENGTH) {
+      return createJsonResponse({
+        success: false,
+        error: 'Слишком большой запрос.'
+      });
+    }
+
     let payload;
 
     try {
-      payload = JSON.parse(e.postData.contents);
+      payload = JSON.parse(requestBody);
     } catch (error) {
       return createJsonResponse({
         success: false,
         error: 'Некорректный JSON.'
+      });
+    }
+
+    // Honeypot: обычный посетитель не видит и не заполняет это поле.
+    if (normalizeText(payload && payload.website)) {
+      return createJsonResponse({
+        success: false,
+        error: 'Не удалось обработать заявку.'
       });
     }
 
@@ -141,24 +160,32 @@ function doPost(e) {
       });
     }
 
+    const requestId = validation.requestId || createRequestId_();
+    const existingOrderId = getSavedOrderIdByRequestId_(requestId);
+
+    if (existingOrderId) {
+      return createJsonResponse({
+        success: true,
+        orderId: existingOrderId,
+        duplicate: true
+      });
+    }
+
     const catalog = getCatalog();
-
     const order = buildOrder(payload, catalog);
+    const saveResult = saveOrder(order, requestId);
 
-    /*
-     * Сначала сохраняем заказ.
-     *
-     * Это важно: если Telegram или email временно
-     * недоступны, заказ всё равно останется в таблице.
-     */
-    saveOrder(order);
+    // Повтор с тем же requestId возвращает прежний результат,
+    // но не создаёт вторую строку и не отправляет уведомления повторно.
+    if (saveResult.duplicate) {
+      return createJsonResponse({
+        success: true,
+        orderId: saveResult.orderId,
+        duplicate: true
+      });
+    }
 
-    /*
-     * Уведомления отправляются ПОСЛЕ сохранения заказа.
-     *
-     * Ошибка Telegram/email не должна превращать
-     * уже сохранённый заказ в failed response.
-     */
+    // Уведомления отправляются только после сохранения заявки.
     notifyOrder(order);
 
     return createJsonResponse({
@@ -171,7 +198,9 @@ function doPost(e) {
 
     return createJsonResponse({
       success: false,
-      error: error.message || 'Не удалось обработать заказ.'
+      error: error && error.isPublic
+        ? error.message
+        : 'Не удалось обработать заявку. Попробуйте позже.'
     });
   }
 }
@@ -463,9 +492,7 @@ function sendEmailNotification(order) {
  * Сортировка выполняется по колонке "Порядок".
  */
 function getCatalog() {
-  const spreadsheet = SpreadsheetApp.openById(
-    CONFIG.SPREADSHEET_ID
-  );
+  const spreadsheet = getSpreadsheet_();
 
   const sheet = spreadsheet.getSheetByName(
     CONFIG.CATALOG_SHEET_NAME
@@ -648,7 +675,7 @@ function parsePrice(value) {
  * Проверка входящего заказа.
  */
 function validateOrderPayload(payload) {
-  if (!payload || typeof payload !== 'object') {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return {
       valid: false,
       error: 'Некорректный формат заказа.'
@@ -680,6 +707,14 @@ function validateOrderPayload(payload) {
   const phone = normalizeText(payload.phone);
   const address = normalizeText(payload.address);
   const comment = normalizeText(payload.comment);
+  const requestId = normalizeText(payload.requestId);
+
+  if (requestId && !/^[A-Za-z0-9_-]{16,80}$/.test(requestId)) {
+    return {
+      valid: false,
+      error: 'Некорректный идентификатор запроса.'
+    };
+  }
 
   if (!name) {
     return {
@@ -695,24 +730,19 @@ function validateOrderPayload(payload) {
     };
   }
 
-  if (
-    !/^[А-Яа-яЁёA-Za-z\s-]+$/.test(name)
-  ) {
+  if (!/^[\p{L}\p{M}][\p{L}\p{M}'’ -]*$/u.test(name)) {
     return {
       valid: false,
       error: 'Некорректное имя.'
     };
   }
 
-  if (!phone) {
-    return {
-      valid: false,
-      error: 'Не указан телефон.'
-    };
-  }
+  const phoneDigits = phone.replace(/\D/g, '');
 
   if (
-    !/^[+\d][\d\s()\-]{6,24}$/.test(phone)
+    !/^\+?\d[\d\s().-]*\d$/.test(phone) ||
+    phoneDigits.length < 7 ||
+    phoneDigits.length > 15
   ) {
     return {
       valid: false,
@@ -727,10 +757,7 @@ function validateOrderPayload(payload) {
     };
   }
 
-  if (
-    address.length < 5 ||
-    address.length > 200
-  ) {
+  if (address.length < 5 || address.length > 200) {
     return {
       valid: false,
       error: 'Некорректный адрес.'
@@ -745,11 +772,12 @@ function validateOrderPayload(payload) {
   }
 
   let totalQuantity = 0;
+  const usedProductIds = new Set();
 
   for (let i = 0; i < payload.items.length; i++) {
     const item = payload.items[i];
 
-    if (!item || typeof item !== 'object') {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
       return {
         valid: false,
         error: 'Некорректная позиция заказа.'
@@ -762,6 +790,17 @@ function validateOrderPayload(payload) {
         error: 'У товара отсутствует корректный ID.'
       };
     }
+
+    const productId = String(item.id).trim();
+
+    if (usedProductIds.has(productId)) {
+      return {
+        valid: false,
+        error: 'В заказе повторяется один и тот же товар.'
+      };
+    }
+
+    usedProductIds.add(productId);
 
     const quantity = Number(item.quantity);
 
@@ -778,20 +817,17 @@ function validateOrderPayload(payload) {
 
     totalQuantity += quantity;
 
-    if (
-      totalQuantity >
-      CONFIG.MAX_TOTAL_QUANTITY
-    ) {
+    if (totalQuantity > CONFIG.MAX_TOTAL_QUANTITY) {
       return {
         valid: false,
-        error:
-          'Превышено максимальное количество товаров в заказе.'
+        error: 'Превышено максимальное количество товаров в заказе.'
       };
     }
   }
 
   return {
-    valid: true
+    valid: true,
+    requestId: requestId
   };
 }
 
@@ -820,17 +856,12 @@ function buildOrder(payload, catalog) {
 
     const product = catalogMap[id];
 
-    if (!product) {
-      throw new Error(
-        'Товар не найден: ' + id
+    if (!product || !isProductAvailable(product)) {
+      const error = new Error(
+        'Один из товаров больше недоступен. Обновите каталог и попробуйте снова.'
       );
-    }
-
-    if (!isProductAvailable(product)) {
-      throw new Error(
-        'Товар недоступен: ' +
-        product['Название']
-      );
+      error.isPublic = true;
+      throw error;
     }
 
     const price = product['Цена, RUB'];
@@ -901,66 +932,274 @@ function isProductAvailable(product) {
 /**
  * Сохраняет заказ в Google Sheets.
  */
-function saveOrder(order) {
-  const spreadsheet = SpreadsheetApp.openById(
-    CONFIG.SPREADSHEET_ID
-  );
+function saveOrder(order, requestId) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
 
-  let sheet = spreadsheet.getSheetByName(
-    CONFIG.ORDERS_SHEET_NAME
-  );
+  try {
+    const spreadsheet = getSpreadsheet_();
+    let sheet = spreadsheet.getSheetByName(CONFIG.ORDERS_SHEET_NAME);
 
-  if (!sheet) {
-    sheet = spreadsheet.insertSheet(
-      CONFIG.ORDERS_SHEET_NAME
+    if (!sheet) {
+      sheet = spreadsheet.insertSheet(CONFIG.ORDERS_SHEET_NAME);
+      sheet.getRange(1, 1, 1, CONFIG.ORDER_HEADERS.length)
+        .setValues([CONFIG.ORDER_HEADERS]);
+      sheet.setFrozenRows(1);
+    }
+
+    const baseHeaders = sheet
+      .getRange(1, 1, 1, CONFIG.ORDER_HEADERS.length)
+      .getDisplayValues()[0]
+      .map(function(value) {
+        return String(value).trim();
+      });
+
+    const headersAreValid = CONFIG.ORDER_HEADERS.every(function(header, index) {
+      return baseHeaders[index] === header;
+    });
+
+    if (!headersAreValid) {
+      throw new Error('Структура листа "Заказы" не соответствует ожидаемой.');
+    }
+
+    const headerWidth = Math.max(
+      sheet.getLastColumn(),
+      CONFIG.ORDER_HEADERS.length
     );
 
-    sheet
-      .getRange(
-        1,
-        1,
-        1,
-        CONFIG.ORDER_HEADERS.length
-      )
-      .setValues([
-        CONFIG.ORDER_HEADERS
-      ]);
+    const headers = sheet
+      .getRange(1, 1, 1, headerWidth)
+      .getDisplayValues()[0]
+      .map(function(value) {
+        return String(value).trim();
+      });
 
-    sheet.setFrozenRows(1);
+    let requestIdColumn = headers.indexOf(CONFIG.ORDER_REQUEST_ID_HEADER) + 1;
+
+    if (requestIdColumn === 0) {
+      requestIdColumn = headerWidth + 1;
+      sheet.getRange(1, requestIdColumn)
+        .setValue(CONFIG.ORDER_REQUEST_ID_HEADER);
+
+      try {
+        sheet.hideColumns(requestIdColumn);
+      } catch (error) {
+        console.warn('Не удалось скрыть служебную колонку ID запроса.');
+      }
+    }
+
+    const existingOrderId = findOrderByRequestId_(
+      sheet,
+      requestIdColumn,
+      requestId
+    );
+
+    if (existingOrderId) {
+      return {
+        duplicate: true,
+        orderId: existingOrderId
+      };
+    }
+
+    enforceOrderRateLimit_(order.phone);
+
+    const itemsText = order.items
+      .map(function(item) {
+        return (
+          item.name +
+          ' × ' +
+          item.quantity +
+          ' = ' +
+          formatRubles_(item.total)
+        );
+      })
+      .join('\n');
+
+    const quantities = order.items
+      .map(function(item) {
+        return item.quantity;
+      })
+      .join(', ');
+
+    const row = new Array(requestIdColumn).fill('');
+    const orderValues = [
+      order.createdAt,
+      order.orderId,
+      safeSheetText_(itemsText),
+      safeSheetText_(quantities),
+      order.total,
+      safeSheetText_(order.name),
+      safeSheetText_(order.phone),
+      safeSheetText_(order.address),
+      safeSheetText_(order.comment),
+      order.status
+    ];
+
+    orderValues.forEach(function(value, index) {
+      row[index] = value;
+    });
+
+    row[requestIdColumn - 1] = requestId;
+
+    sheet.appendRow(row);
+
+    const savedRow = sheet.getLastRow();
+    sheet.getRange(savedRow, 5).setNumberFormat('#,##0.00 "₽"');
+    SpreadsheetApp.flush();
+
+    return {
+      duplicate: false,
+      orderId: order.orderId
+    };
+
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+
+/**
+ * Возвращает таблицу из защищённой настройки Script Properties.
+ * ID таблицы не хранится в публичном исходном коде репозитория.
+ */
+function getSpreadsheet_() {
+  const spreadsheetId = String(
+    PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID') || ''
+  ).trim();
+
+  if (!spreadsheetId) {
+    throw new Error('Не настроено свойство SPREADSHEET_ID.');
   }
 
-  const itemsText = order.items
-    .map(function(item) {
-      return (
-        item.name +
-        ' × ' +
-        item.quantity +
-        ' = ' +
-        formatRubles_(item.total)
-      );
-    })
-    .join('\n');
+  return SpreadsheetApp.openById(spreadsheetId);
+}
 
-  const quantities = order.items
-    .map(function(item) {
-      return item.quantity;
-    })
-    .join(', ');
 
-  sheet.appendRow([
-    order.createdAt,
-    order.orderId,
-    itemsText,
-    quantities,
-    order.total,
-    order.name,
-    order.phone,
-    order.address,
-    order.comment,
-    order.status
-  ]);
+/**
+ * Быстрая проверка уже сохранённого запроса до чтения каталога.
+ * Нужна, чтобы повтор после потери HTTP-ответа сработал даже если
+ * товар после первой заявки уже скрыли или изменили его статус.
+ */
+function getSavedOrderIdByRequestId_(requestId) {
+  const spreadsheet = getSpreadsheet_();
+  const sheet = spreadsheet.getSheetByName(CONFIG.ORDERS_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() < 2) return '';
 
-  sheet.getRange(sheet.getLastRow(), 5).setNumberFormat('#,##0.00 "₽"');
+  const headerWidth = Math.max(
+    sheet.getLastColumn(),
+    CONFIG.ORDER_HEADERS.length
+  );
+  const headers = sheet
+    .getRange(1, 1, 1, headerWidth)
+    .getDisplayValues()[0]
+    .map(function(value) {
+      return String(value).trim();
+    });
+
+  const requestIdColumn = headers.indexOf(CONFIG.ORDER_REQUEST_ID_HEADER) + 1;
+  if (requestIdColumn === 0) return '';
+
+  return findOrderByRequestId_(sheet, requestIdColumn, requestId);
+}
+
+
+/**
+ * Проверяет, не был ли такой requestId уже сохранён.
+ */
+function findOrderByRequestId_(sheet, requestIdColumn, requestId) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return '';
+
+  const match = sheet
+    .getRange(2, requestIdColumn, lastRow - 1, 1)
+    .createTextFinder(requestId)
+    .matchCase(true)
+    .matchEntireCell(true)
+    .findNext();
+
+  if (!match) return '';
+
+  return String(
+    sheet.getRange(match.getRow(), 2).getDisplayValue() || ''
+  ).trim();
+}
+
+
+/**
+ * Ограничивает число новых заявок с одного номера телефона.
+ * Это дополнительный барьер от простого спама, а не замена CAPTCHA.
+ */
+function enforceOrderRateLimit_(phone) {
+  try {
+    const phoneDigits = String(phone).replace(/\D/g, '');
+    const digest = Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256,
+      phoneDigits,
+      Utilities.Charset.UTF_8
+    );
+    const cacheKey = 'order-rate-' +
+      Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, '');
+
+    const cache = CacheService.getScriptCache();
+    const now = Date.now();
+    const cutoff = now - CONFIG.ORDER_RATE_LIMIT_WINDOW_SECONDS * 1000;
+    const cached = cache.get(cacheKey);
+    let timestamps = [];
+
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) timestamps = parsed;
+      } catch (error) {
+        timestamps = [];
+      }
+    }
+
+    timestamps = timestamps
+      .map(Number)
+      .filter(function(timestamp) {
+        return Number.isFinite(timestamp) && timestamp > cutoff;
+      });
+
+    if (timestamps.length >= CONFIG.ORDER_RATE_LIMIT_MAX) {
+      const error = new Error('Слишком много заявок. Попробуйте позже.');
+      error.isPublic = true;
+      throw error;
+    }
+
+    timestamps.push(now);
+    cache.put(
+      cacheKey,
+      JSON.stringify(timestamps),
+      CONFIG.ORDER_RATE_LIMIT_WINDOW_SECONDS
+    );
+  } catch (error) {
+    if (error && error.isPublic) throw error;
+
+    // Ошибка временного кеша не должна блокировать сохранение заявки.
+    console.warn('Order rate limit cache unavailable; request was allowed.');
+  }
+}
+
+
+/**
+ * Генерирует requestId, если его не передал старый frontend.
+ */
+function createRequestId_() {
+  return Utilities.getUuid().replace(/-/g, '');
+}
+
+
+/**
+ * Не позволяет текстовым значениям из формы интерпретироваться
+ * Google Sheets как формулы.
+ */
+function safeSheetText_(value) {
+  const text = String(value === null || value === undefined ? '' : value);
+
+  return /^[\u0000-\u0020]*[=+@\-]/.test(text)
+    ? "'" + text
+    : text;
 }
 
 
@@ -976,16 +1215,12 @@ function generateOrderId() {
     'yyyyMMdd-HHmmss'
   );
 
-  const random = Math.floor(
-    1000 + Math.random() * 9000
-  );
+  const uniqueSuffix = Utilities.getUuid()
+    .replace(/-/g, '')
+    .substring(0, 12)
+    .toUpperCase();
 
-  return (
-    'EH-' +
-    timestamp +
-    '-' +
-    random
-  );
+  return 'EH-' + timestamp + '-' + uniqueSuffix;
 }
 
 
@@ -993,9 +1228,12 @@ function generateOrderId() {
  * Нормализует текст.
  */
 function normalizeText(value) {
-  return String(value || '')
-    .trim()
-    .replace(/\s+/g, ' ');
+  if (typeof value !== 'string') return '';
+
+  return value
+    .replace(/[\u0000-\u001F\u007F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 
@@ -1043,6 +1281,23 @@ function createJsonResponse(data) {
     .setMimeType(
       ContentService.MimeType.JSON
     );
+}
+
+
+function testCatalogConnection() {
+  const spreadsheet = getSpreadsheet_();
+  const products = getCatalog();
+
+  const result = {
+    spreadsheetName: spreadsheet.getName(),
+    productCount: products.length,
+    productIds: products.map(function(product) {
+      return product['ID'];
+    })
+  };
+
+  console.log(JSON.stringify(result));
+  return result;
 }
 
 
