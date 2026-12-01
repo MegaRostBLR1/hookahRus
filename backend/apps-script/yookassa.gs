@@ -16,11 +16,15 @@ var YK_PAYMENT_HEADERS_ = [
 ];
 
 function ykRoutePost_(e) {
+  var rawBody = e && e.postData && e.postData.contents
+    ? String(e.postData.contents)
+    : '';
+
+  if (!rawBody || rawBody.length > CONFIG.MAX_REQUEST_BODY_LENGTH) return null;
+
   var body;
   try {
-    body = e && e.postData && e.postData.contents
-      ? JSON.parse(e.postData.contents)
-      : null;
+    body = JSON.parse(rawBody);
   } catch (error) {
     return null;
   }
@@ -36,8 +40,8 @@ function ykRoutePost_(e) {
     console.error('YooKassa create payment failed:', error);
     return ykJsonOutput_({
       success: false,
-      message: error && error.publicMessage
-        ? error.publicMessage
+      message: error && (error.publicMessage || error.isPublic)
+        ? error.message
         : 'Не удалось создать платёж. Попробуйте позже.'
     });
   }
@@ -72,13 +76,32 @@ function ykRouteGet_(e) {
 
 function ykCreatePayment_(request) {
   var config = ykGetConfig_();
+
+  if (String(request.website || '').trim()) {
+    throw ykPublicError_('Не удалось обработать запрос.');
+  }
+
+  if (typeof isTurnstileEnabled_ !== 'function' || !isTurnstileEnabled_() ||
+      typeof verifyTurnstileToken_ !== 'function') {
+    throw ykPublicError_('Проверка безопасности временно недоступна.');
+  }
+
+  verifyTurnstileToken_(request.turnstile_token || request.turnstileToken);
+
+  var cart = ykValidateCart_(request.items);
+  var customer = ykValidateCustomer_(request);
+  var requestId = ykValidateRequestId_(request.request_id);
+
+  if (typeof enforceOrderRateLimit_ !== 'function') {
+    throw ykPublicError_('Сервис временно недоступен. Попробуйте позже.');
+  }
+
+  enforceOrderRateLimit_(customer.phone);
+
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
 
   try {
-    var cart = ykValidateCart_(request.items);
-    var customer = ykValidateCustomer_(request);
-    var requestId = ykValidateRequestId_(request.request_id);
     var catalog = ykReadCatalog_(config);
     var calculated = ykCalculateAmount_(cart, catalog);
     var sheet = ykGetPaymentsSheet_(config);
@@ -99,8 +122,19 @@ function ykCreatePayment_(request) {
         );
       }
 
-      if (existing.paymentId && existing.confirmationUrl) {
+      if (existing.paymentId && existing.confirmationUrl &&
+          (existing.status === 'pending' || existing.status === 'waiting_for_capture')) {
         return ykPaymentResponse_(existing, true);
+      }
+
+      if (existing.status === 'succeeded') {
+        return ykPaymentResponse_(existing, true);
+      }
+
+      if (existing.status === 'canceled') {
+        throw ykPublicError_(
+          'Этот платёж уже отменён. Обновите страницу и создайте новый тестовый платёж.'
+        );
       }
 
       return ykSendPayment_(
@@ -127,10 +161,10 @@ function ykCreatePayment_(request) {
       true,
       JSON.stringify(cart),
       statusToken,
-      customer.name,
-      customer.phone,
-      customer.address,
-      customer.comment,
+      safeSheetText_(customer.name),
+      safeSheetText_(customer.phone),
+      safeSheetText_(customer.address),
+      safeSheetText_(customer.comment),
       ''
     ]);
 
@@ -227,35 +261,12 @@ function ykReconcilePendingPayments_() {
     }
 
     checked += 1;
-    var rowNumber = i + 1;
-
     try {
-      var payment = ykApiRequest_(
-        'get', '/payments/' + encodeURIComponent(paymentId), null, null, config
-      );
-
-      if (!payment.metadata ||
-          payment.metadata.order_id !== String(values[i][0]) ||
-          !payment.amount ||
-          String(payment.amount.value) !== String(values[i][5]) ||
-          payment.amount.currency !== String(values[i][6]) ||
-          payment.test !== true) {
-        throw new Error('YooKassa payment verification failed.');
-      }
-
-      if (payment.status === 'succeeded' && payment.paid === true) {
-        sheet.getRange(rowNumber, 8).setValue('succeeded');
-        sheet.getRange(rowNumber, 10).setValue(payment.captured_at || new Date());
-        sheet.getRange(rowNumber, 18).setValue('');
-      } else if (payment.status === 'canceled') {
-        sheet.getRange(rowNumber, 8).setValue('canceled');
-        sheet.getRange(rowNumber, 18).setValue('');
-      } else if (payment.status === 'waiting_for_capture') {
-        sheet.getRange(rowNumber, 8).setValue('waiting_for_capture');
-      }
+      ykRefreshPaymentStatus_(config, sheet, i + 1, String(values[i][0]));
     } catch (error) {
       console.error('YooKassa status check failed for ' + paymentId + ':', error);
-      sheet.getRange(rowNumber, 18).setValue(String(error.message || error).slice(0, 500));
+      sheet.getRange(i + 1, 18)
+        .setValue(safeSheetText_(String(error.message || error).slice(0, 500)));
     }
   }
 }
@@ -289,34 +300,98 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
   var values = sheet.getDataRange().getValues();
 
   for (var i = 1; i < values.length; i += 1) {
-    if (String(values[i][0]) === validOrderId &&
-        String(values[i][12]) === validToken) {
-      return {
-        success: true,
-        payment: {
-          order_id: validOrderId,
-          status: String(values[i][7] || 'pending'),
-          amount: String(values[i][5]),
-          currency: String(values[i][6])
-        }
-      };
+    if (String(values[i][0]) !== validOrderId ||
+        String(values[i][12]) !== validToken) {
+      continue;
     }
+
+    var status = String(values[i][7] || 'pending');
+    if (values[i][4] && status !== 'succeeded' && status !== 'canceled') {
+      try {
+        status = ykRefreshPaymentStatus_(config, sheet, i + 1, validOrderId);
+      } catch (error) {
+        console.error('YooKassa public status refresh failed:', error);
+      }
+    }
+
+    var current = sheet.getRange(i + 1, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
+
+    return {
+      success: true,
+      payment: {
+        order_id: validOrderId,
+        status: status,
+        amount: String(current[5]),
+        currency: String(current[6])
+      }
+    };
   }
 
   throw ykPublicError_('Платёж не найден.');
+}
+
+
+/**
+ * Refreshes a payment from YooKassa before treating it as paid.
+ * Only authenticated API data can move the local record to a final state.
+ */
+function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
+  var row = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
+  var paymentId = String(row[4] || '');
+  var currentStatus = String(row[7] || 'pending');
+
+  if (!paymentId || currentStatus === 'succeeded' || currentStatus === 'canceled') {
+    return currentStatus;
+  }
+
+  var payment = ykApiRequest_(
+    'get', '/payments/' + encodeURIComponent(paymentId), null, null, config
+  );
+
+  var amountMatches = payment.amount &&
+    String(payment.amount.value) === String(row[5]) &&
+    payment.amount.currency === String(row[6]);
+
+  if (!payment.metadata ||
+      String(payment.metadata.order_id || '') !== expectedOrderId ||
+      !amountMatches ||
+      payment.test !== true) {
+    throw new Error('YooKassa payment verification failed.');
+  }
+
+  var nextStatus = currentStatus;
+  if (payment.status === 'succeeded' && payment.paid === true) {
+    nextStatus = 'succeeded';
+    sheet.getRange(rowNumber, 10).setValue(payment.captured_at || new Date());
+  } else if (payment.status === 'canceled') {
+    nextStatus = 'canceled';
+    sheet.getRange(rowNumber, 10).clearContent();
+  } else if (payment.status === 'waiting_for_capture') {
+    nextStatus = 'waiting_for_capture';
+  } else if (payment.status === 'pending') {
+    nextStatus = 'pending';
+  }
+
+  if (nextStatus !== currentStatus) {
+    sheet.getRange(rowNumber, 8).setValue(nextStatus);
+  }
+
+  sheet.getRange(rowNumber, 18).clearContent();
+  return nextStatus;
 }
 
 function ykGetConfig_() {
   var properties = PropertiesService.getScriptProperties();
   var config = {
     enabled: properties.getProperty('YK_PAYMENTS_ENABLED') === 'true',
-    mode: properties.getProperty('YK_MODE') || 'disabled',
-    shopId: properties.getProperty('YK_SHOP_ID') || '',
-    secretKey: properties.getProperty('YK_SECRET_KEY') || '',
+    mode: properties.getProperty('YK_MODE') || '',
+    shopId: properties.getProperty('YK_TEST_SHOP_ID') || '',
+    secretKey: properties.getProperty('YK_TEST_SECRET_KEY') || '',
     currency: properties.getProperty('YK_CURRENCY') || '',
     returnUrl: properties.getProperty('YK_RETURN_URL') || '',
-    spreadsheetId: properties.getProperty('YK_CATALOG_SPREADSHEET_ID') || '',
-    catalogSheetName: properties.getProperty('YK_CATALOG_SHEET_NAME') || '',
+    spreadsheetId: properties.getProperty('YK_CATALOG_SPREADSHEET_ID') ||
+      properties.getProperty('SPREADSHEET_ID') || '',
+    catalogSheetName: properties.getProperty('YK_CATALOG_SHEET_NAME') || 'Каталог',
     paymentsSheetName: properties.getProperty('YK_PAYMENTS_SHEET_NAME') || 'YK_Payments'
   };
 
@@ -324,17 +399,27 @@ function ykGetConfig_() {
   if (config.mode !== 'test') {
     throw ykPublicError_('В этом модуле разрешён только тестовый режим ЮKassa.');
   }
-  if (!config.shopId || !config.secretKey) {
-    throw ykPublicError_('Не настроены тестовые учётные данные ЮKassa.');
+
+  if (!/^\d+$/.test(config.shopId)) {
+    throw ykPublicError_('Не настроен ID тестового магазина ЮKassa.');
   }
-  if (!/^[A-Z]{3}$/.test(config.currency)) {
-    throw ykPublicError_('Укажите согласованную трёхбуквенную валюту магазина.');
+
+  // Test shop keys use the "test_" prefix. Reject all other key types
+  // before making any payment API request to prevent accidental live charges.
+  if (!/^test_[A-Za-z0-9_-]+$/.test(config.secretKey)) {
+    throw ykPublicError_('Нужен секретный ключ именно тестового магазина ЮKassa.');
   }
-  if (!/^https:\/\//i.test(config.returnUrl)) {
-    throw ykPublicError_('Не настроен HTTPS-адрес возврата после оплаты.');
+
+  if (config.currency !== 'RUB') {
+    throw ykPublicError_('Для тестового каталога должна быть установлена валюта RUB.');
   }
-  if (!config.spreadsheetId || !config.catalogSheetName) {
-    throw ykPublicError_('Не настроена таблица и вкладка каталога Google Sheets.');
+
+  if (config.returnUrl !== 'https://megarostblr1.github.io/hookahRus/?yk_test=1') {
+    throw ykPublicError_('Не настроен адрес возврата тестовой оплаты.');
+  }
+
+  if (!config.spreadsheetId) {
+    throw ykPublicError_('Не настроена рабочая Google Таблица.');
   }
 
   return config;
@@ -349,41 +434,50 @@ function ykReadCatalog_(config) {
   if (values.length < 2) throw ykPublicError_('Каталог товаров пуст.');
 
   var headers = values[0].map(function(value) { return String(value).trim(); });
-  var nameIndex = headers.indexOf('Название');
-  var priceHeader = 'Цена, ' + config.currency;
-  var priceIndex = headers.indexOf(priceHeader);
-  var statusIndex = headers.indexOf('Статус');
+  var indexes = {
+    id: headers.indexOf('ID'),
+    name: headers.indexOf('Название'),
+    price: headers.indexOf('Цена, ' + config.currency),
+    status: headers.indexOf('Статус'),
+    visible: headers.indexOf('Показывать на сайте')
+  };
 
-  if (nameIndex < 0 || priceIndex < 0 || statusIndex < 0) {
+  if (indexes.id < 0 || indexes.name < 0 || indexes.price < 0 ||
+      indexes.status < 0 || indexes.visible < 0) {
     throw ykPublicError_(
-      'В каталоге должны быть столбцы «Название», «' + priceHeader +
-      '» и «Статус». Валюта должна совпадать с валютой магазина ЮKassa.'
+      'В каталоге должны быть столбцы «ID», «Название», «Цена, ' +
+      config.currency + '», «Статус» и «Показывать на сайте».'
     );
   }
 
   var products = {};
-  var usedIds = {};
+  values.slice(1).forEach(function(row, index) {
+    var visible = String(row[indexes.visible] === null ? '' : row[indexes.visible])
+      .trim()
+      .toLowerCase();
 
-  values.slice(1).forEach(function(row) {
-    var name = String(row[nameIndex] || '').trim();
-    if (!name) return;
+    if (['нет', 'false', '0', 'no'].indexOf(visible) !== -1) return;
 
-    var baseId = ykGetProductId_(name);
-    var id = baseId;
-    var suffix = 2;
-    while (usedIds[id]) {
-      id = baseId + '-' + suffix;
-      suffix += 1;
-    }
-    usedIds[id] = true;
-
-    var rawPrice = row[priceIndex];
+    var id = String(row[indexes.id] || '').trim();
+    var name = String(row[indexes.name] || '').trim();
+    var status = String(row[indexes.status] || '').trim();
+    var rawPrice = row[indexes.price];
     var price = typeof rawPrice === 'number'
       ? rawPrice
       : Number(String(rawPrice).trim().replace(',', '.'));
-    var status = String(row[statusIndex] || '').trim();
 
-    if (!Number.isFinite(price) || price <= 0) return;
+    if (!id && !name) return;
+
+    if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(id) || !name ||
+        !Number.isFinite(price) || price <= 0 || !status) {
+      console.warn('YooKassa catalog row skipped:', index + 2);
+      return;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(products, id)) {
+      throw ykPublicError_('В каталоге повторяется ID товара. Проверьте таблицу.');
+    }
+
     products[id] = { name: name, price: price, status: status };
   });
 
@@ -400,10 +494,10 @@ function ykGetProductId_(name) {
 }
 
 function ykValidateCustomer_(request) {
-  var name = String(request.name || '').trim();
-  var phone = String(request.phone || '').trim();
-  var address = String(request.address || '').trim();
-  var comment = String(request.comment || '').trim();
+  var name = String(request.name || '').replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
+  var phone = String(request.phone || '').replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
+  var address = String(request.address || '').replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
+  var comment = String(request.comment || '').replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
 
   if (name.length < 2 || name.length > 80 ||
       !/^[\p{L}\p{M}][\p{L}\p{M}'’ -]*$/u.test(name)) {
@@ -423,41 +517,50 @@ function ykValidateCustomer_(request) {
 }
 
 function ykValidateCart_(items) {
-  if (!Array.isArray(items) || items.length === 0 || items.length > 80) {
+  if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
     throw ykPublicError_('Корзина пуста или содержит слишком много позиций.');
   }
 
   var seen = {};
+  var totalQuantity = 0;
+
   return items.map(function(item) {
     var id = item && String(item.id || '').trim();
     var quantity = Number(item && item.quantity);
 
-    if (!id || seen[id] || !Number.isInteger(quantity) ||
-        quantity < 1 || quantity > 99) {
+    if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(id) ||
+        Object.prototype.hasOwnProperty.call(seen, id) ||
+        !Number.isInteger(quantity) || quantity < 1 || quantity > 99) {
       throw ykPublicError_('Проверьте состав заказа и количество товаров.');
     }
 
     seen[id] = true;
+    totalQuantity += quantity;
+    if (totalQuantity > 99) {
+      throw ykPublicError_('Слишком большое количество товаров в заказе.');
+    }
+
     return { id: id, quantity: quantity };
   });
 }
 
 function ykCalculateAmount_(cart, catalog) {
-  var total = 0;
+  var totalCents = 0;
 
   cart.forEach(function(item) {
     var product = catalog[item.id];
     if (!product || product.status !== 'В наличии') {
       throw ykPublicError_('Один из товаров недоступен. Обновите каталог.');
     }
-    total += product.price * item.quantity;
+
+    totalCents += Math.round(product.price * 100) * item.quantity;
   });
 
-  if (!Number.isFinite(total) || total <= 0) {
+  if (!Number.isSafeInteger(totalCents) || totalCents <= 0) {
     throw ykPublicError_('Не удалось рассчитать сумму заказа.');
   }
 
-  return { amount: total.toFixed(2) };
+  return { amount: (totalCents / 100).toFixed(2) };
 }
 
 function ykGetPaymentsSheet_(config) {
@@ -469,6 +572,21 @@ function ykGetPaymentsSheet_(config) {
     sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
       .setValues([YK_PAYMENT_HEADERS_]);
     sheet.setFrozenRows(1);
+    return sheet;
+  }
+
+  if (sheet.getLastRow() > 0) {
+    var headers = sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
+      .getDisplayValues()[0]
+      .map(function(value) { return String(value).trim(); });
+
+    var valid = YK_PAYMENT_HEADERS_.every(function(header, index) {
+      return headers[index] === header;
+    });
+
+    if (!valid) {
+      throw new Error('Структура листа "' + config.paymentsSheetName + '" не соответствует ожидаемой.');
+    }
   }
 
   return sheet;
