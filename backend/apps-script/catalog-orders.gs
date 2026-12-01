@@ -18,7 +18,7 @@ const CONFIG = {
     'ID',
     'Название',
     'Описание',
-    'Цена, BYN',
+    'Цена, RUB',
     'Статус',
     'Фото товара',
     'Фото товара (мобильное)',
@@ -34,7 +34,7 @@ const CONFIG = {
     'ID заказа',
     'Товары',
     'Количество',
-    'Сумма, BYN',
+    'Сумма, RUB',
     'Имя',
     'Телефон',
     'Адрес',
@@ -327,8 +327,7 @@ function buildOrderNotificationMessage(order) {
       ' × ' +
       item.quantity +
       ' = ' +
-      item.total.toFixed(2) +
-      ' BYN'
+      formatRubles_(item.total)
     );
   });
 
@@ -341,8 +340,7 @@ function buildOrderNotificationMessage(order) {
 
   lines.push(
     'Сумма: ' +
-    order.total.toFixed(2) +
-    ' BYN'
+    formatRubles_(order.total)
   );
 
   lines.push('');
@@ -511,7 +509,7 @@ function getCatalog() {
       'ID': id,
       'Название': String(row[indexes['Название']] || '').trim(),
       'Описание': String(row[indexes['Описание']] || '').trim(),
-      'Цена, BYN': parsePrice(row[indexes['Цена, BYN']]),
+      'Цена, RUB': parsePrice(row[indexes['Цена, RUB']]),
       'Статус': String(row[indexes['Статус']] || '').trim(),
       'Фото товара': String(row[indexes['Фото товара']] || '').trim(),
       'Фото товара (мобильное)': String(row[indexes['Фото товара (мобильное)']] || '').trim(),
@@ -581,8 +579,8 @@ function isValidCatalogProduct(product) {
   if (!isValidProductId_(product['ID'])) return false;
   if (!product['Название']) return false;
   if (!product['Описание']) return false;
-  if (!Number.isFinite(product['Цена, BYN'])) return false;
-  if (product['Цена, BYN'] < 0) return false;
+  if (!Number.isFinite(product['Цена, RUB'])) return false;
+  if (product['Цена, RUB'] < 0) return false;
   if (!['В наличии', 'Нет в наличии', 'Под заказ'].includes(product['Статус'])) return false;
   if (!product['Фото товара']) return false;
   if (!product['Фото комплектации']) return false;
@@ -835,7 +833,7 @@ function buildOrder(payload, catalog) {
       );
     }
 
-    const price = product['Цена, BYN'];
+    const price = product['Цена, RUB'];
 
     const itemTotal = roundMoney(
       price * quantity
@@ -938,8 +936,7 @@ function saveOrder(order) {
         ' × ' +
         item.quantity +
         ' = ' +
-        item.total.toFixed(2) +
-        ' BYN'
+        formatRubles_(item.total)
       );
     })
     .join('\n');
@@ -962,6 +959,8 @@ function saveOrder(order) {
     order.comment,
     order.status
   ]);
+
+  sheet.getRange(sheet.getLastRow(), 5).setNumberFormat('#,##0.00 "₽"');
 }
 
 
@@ -997,6 +996,17 @@ function normalizeText(value) {
   return String(value || '')
     .trim()
     .replace(/\s+/g, ' ');
+}
+
+
+/**
+ * Форматирует сумму в российских рублях для уведомлений и журнала заказов.
+ */
+function formatRubles_(value) {
+  return Number(value).toLocaleString('ru-RU', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }) + ' ₽';
 }
 
 
