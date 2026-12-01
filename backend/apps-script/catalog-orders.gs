@@ -856,17 +856,12 @@ function buildOrder(payload, catalog) {
 
     const product = catalogMap[id];
 
-    if (!product) {
-      throw new Error(
-        'Товар не найден: ' + id
+    if (!product || !isProductAvailable(product)) {
+      const error = new Error(
+        'Один из товаров больше недоступен. Обновите каталог и попробуйте снова.'
       );
-    }
-
-    if (!isProductAvailable(product)) {
-      throw new Error(
-        'Товар недоступен: ' +
-        product['Название']
-      );
+      error.isPublic = true;
+      throw error;
     }
 
     const price = product['Цена, RUB'];
