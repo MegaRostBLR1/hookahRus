@@ -52,19 +52,6 @@
   initYear();
   loadCatalog();
 
-  function getProductId(name) {
-    const normalizedName = String(name)
-      .trim()
-      .toLowerCase();
-
-    const productIds = {
-      'e-hookah air one': 'air-one',
-      'e-hookah air one pro': 'air-one-pro'
-    };
-
-    return productIds[normalizedName] || 'product';
-  }
-
   function getStatusClass(status) {
     return status === 'В наличии' ? 'available' : 'none';
   }
@@ -79,32 +66,53 @@
     let skippedItems = 0;
 
     catalog.forEach((item) => {
+      const name = S  function normalizeCatalogProducts(catalog) {
+    if (!Array.isArray(catalog)) {
+      throw new Error('Каталог имеет неверный формат');
+    }
+
+    const products = {};
+    const usedIds = new Set();
+    let skippedItems = 0;
+
+    catalog.forEach((item) => {
+      const id = String(item['ID'] || '').trim();
       const name = String(item['Название'] || '').trim();
       const description = String(item['Описание'] || '').trim();
       const price = Number(item['Цена, BYN']);
       const status = String(item['Статус'] || '').trim();
       const desktopImage = String(item['Фото товара'] || '').trim();
-      const mobileImage = String(item['Фото товара (мобильное)'] || '').trim();
+      const mobileImage = String(item['Фото товара (мобильное)'] || '').trim() || desktopImage;
       const accessoriesDesktop = String(item['Фото комплектации'] || '').trim();
-      const accessoriesMobile = String(item['Фото комплектации (мобильное)'] || '').trim();
+      const accessoriesMobile = String(item['Фото комплектации (мобильное)'] || '').trim() || accessoriesDesktop;
 
-      if (!name || !description || !Number.isFinite(price) || price < 0 || !status || !desktopImage || !mobileImage || !accessoriesDesktop || !accessoriesMobile) {
-        skippedItems += 1;
+      const isVisible = String(item['Показывать на сайте'] ?? 'Да')
+        .trim()
+        .toLowerCase();
+
+      if (['нет', 'false', '0', 'no'].includes(isVisible)) {
         return;
       }
 
-      const baseId = getProductId(name);
-      let id = baseId;
-      let suffix = 2;
-
-      while (usedIds.has(id)) {
-        id = baseId + '-' + suffix;
-        suffix += 1;
+      if (
+        !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(id) ||
+        usedIds.has(id) ||
+        !name ||
+        !description ||
+        !Number.isFinite(price) ||
+        price < 0 ||
+        !status ||
+        !desktopImage ||
+        !accessoriesDesktop
+      ) {
+        skippedItems += 1;
+        return;
       }
 
       usedIds.add(id);
 
       products[id] = {
+        id,
         name,
         description,
         price,
@@ -129,13 +137,7 @@
 
     return products;
   }
-
-  function showCatalogMessage(message, canRetry, isLoading = false) {
-    const catalog = document.getElementById('productCatalog');
-    if (!catalog) return;
-
-    catalog.innerHTML = '<div class="catalog-message" role="status">' +
-      '<p' + (isLoading ? ' class="catalog-message__loading"' : '') + '>' + escapeHtml(message) + '</p>' +
+age__loading"' : '') + '>' + escapeHtml(message) + '</p>' +
       (canRetry ? '<button class="btn btn-primary catalog-retry-btn" type="button">Повторить загрузку</button>' : '') +
       '</div>';
 
