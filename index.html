@@ -389,12 +389,23 @@
     </div>
 </footer>
 
+<div class="payment-result" id="paymentResult" hidden role="status" aria-live="polite">
+    <div class="payment-result__content">
+        <div>
+            <span class="payment-result__eyebrow">СТАТУС ТЕСТОВОЙ ОПЛАТЫ</span>
+            <p class="payment-result__message" id="paymentResultMessage"></p>
+        </div>
+        <button class="payment-result__close" id="paymentResultClose" type="button" aria-label="Закрыть сообщение">&times;</button>
+    </div>
+</div>
+
 <div class="order-modal" id="orderModal" hidden>
     <div class="order-modal__backdrop" data-order-modal-close></div>
     <div class="order-modal__dialog" role="dialog" aria-modal="true" aria-labelledby="order-modal-title">
         <button class="order-modal__close" id="closeOrderModal" type="button" aria-label="Закрыть форму">&times;</button>
         <div class="order-modal__content">
             <h2 class="order-modal__title" id="order-modal-title">Оформить заявку</h2>
+            <p class="order-form__test-notice" id="orderTestNotice" hidden>Тестовый режим: платёж имитируется, реальные деньги не списываются. Не используйте эту форму для реальных заказов.</p>
             <div class="order-modal__summary" id="orderModalSummary"></div>
             <form class="order-form" id="orderForm" novalidate>
                 <div class="order-form__trap" aria-hidden="true">
