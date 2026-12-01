@@ -160,9 +160,19 @@ function doPost(e) {
       });
     }
 
+    const requestId = validation.requestId || createRequestId_();
+    const existingOrderId = getSavedOrderIdByRequestId_(requestId);
+
+    if (existingOrderId) {
+      return createJsonResponse({
+        success: true,
+        orderId: existingOrderId,
+        duplicate: true
+      });
+    }
+
     const catalog = getCatalog();
     const order = buildOrder(payload, catalog);
-    const requestId = validation.requestId || createRequestId_();
     const saveResult = saveOrder(order, requestId);
 
     // Повтор с тем же requestId возвращает прежний результат,
@@ -1071,6 +1081,34 @@ function getSpreadsheet_() {
 
 
 /**
+ * Быстрая проверка уже сохранённого запроса до чтения каталога.
+ * Нужна, чтобы повтор после потери HTTP-ответа сработал даже если
+ * товар после первой заявки уже скрыли или изменили его статус.
+ */
+function getSavedOrderIdByRequestId_(requestId) {
+  const spreadsheet = getSpreadsheet_();
+  const sheet = spreadsheet.getSheetByName(CONFIG.ORDERS_SHEET_NAME);
+  if (!sheet || sheet.getLastRow() < 2) return '';
+
+  const headerWidth = Math.max(
+    sheet.getLastColumn(),
+    CONFIG.ORDER_HEADERS.length
+  );
+  const headers = sheet
+    .getRange(1, 1, 1, headerWidth)
+    .getDisplayValues()[0]
+    .map(function(value) {
+      return String(value).trim();
+    });
+
+  const requestIdColumn = headers.indexOf(CONFIG.ORDER_REQUEST_ID_HEADER) + 1;
+  if (requestIdColumn === 0) return '';
+
+  return findOrderByRequestId_(sheet, requestIdColumn, requestId);
+}
+
+
+/**
  * Проверяет, не был ли такой requestId уже сохранён.
  */
 function findOrderByRequestId_(sheet, requestIdColumn, requestId) {
@@ -1097,48 +1135,55 @@ function findOrderByRequestId_(sheet, requestIdColumn, requestId) {
  * Это дополнительный барьер от простого спама, а не замена CAPTCHA.
  */
 function enforceOrderRateLimit_(phone) {
-  const phoneDigits = String(phone).replace(/\D/g, '');
-  const digest = Utilities.computeDigest(
-    Utilities.DigestAlgorithm.SHA_256,
-    phoneDigits,
-    Utilities.Charset.UTF_8
-  );
-  const cacheKey = 'order-rate-' +
-    Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, '');
+  try {
+    const phoneDigits = String(phone).replace(/\D/g, '');
+    const digest = Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256,
+      phoneDigits,
+      Utilities.Charset.UTF_8
+    );
+    const cacheKey = 'order-rate-' +
+      Utilities.base64EncodeWebSafe(digest).replace(/=+$/g, '');
 
-  const cache = CacheService.getScriptCache();
-  const now = Date.now();
-  const cutoff = now - CONFIG.ORDER_RATE_LIMIT_WINDOW_SECONDS * 1000;
-  const cached = cache.get(cacheKey);
-  let timestamps = [];
+    const cache = CacheService.getScriptCache();
+    const now = Date.now();
+    const cutoff = now - CONFIG.ORDER_RATE_LIMIT_WINDOW_SECONDS * 1000;
+    const cached = cache.get(cacheKey);
+    let timestamps = [];
 
-  if (cached) {
-    try {
-      const parsed = JSON.parse(cached);
-      if (Array.isArray(parsed)) timestamps = parsed;
-    } catch (error) {
-      timestamps = [];
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) timestamps = parsed;
+      } catch (error) {
+        timestamps = [];
+      }
     }
+
+    timestamps = timestamps
+      .map(Number)
+      .filter(function(timestamp) {
+        return Number.isFinite(timestamp) && timestamp > cutoff;
+      });
+
+    if (timestamps.length >= CONFIG.ORDER_RATE_LIMIT_MAX) {
+      const error = new Error('Слишком много заявок. Попробуйте позже.');
+      error.isPublic = true;
+      throw error;
+    }
+
+    timestamps.push(now);
+    cache.put(
+      cacheKey,
+      JSON.stringify(timestamps),
+      CONFIG.ORDER_RATE_LIMIT_WINDOW_SECONDS
+    );
+  } catch (error) {
+    if (error && error.isPublic) throw error;
+
+    // Ошибка временного кеша не должна блокировать сохранение заявки.
+    console.warn('Order rate limit cache unavailable; request was allowed.');
   }
-
-  timestamps = timestamps
-    .map(Number)
-    .filter(function(timestamp) {
-      return Number.isFinite(timestamp) && timestamp > cutoff;
-    });
-
-  if (timestamps.length >= CONFIG.ORDER_RATE_LIMIT_MAX) {
-    const error = new Error('Слишком много заявок. Попробуйте позже.');
-    error.isPublic = true;
-    throw error;
-  }
-
-  timestamps.push(now);
-  cache.put(
-    cacheKey,
-    JSON.stringify(timestamps),
-    CONFIG.ORDER_RATE_LIMIT_WINDOW_SECONDS
-  );
 }
 
 
