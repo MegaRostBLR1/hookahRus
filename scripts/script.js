@@ -36,7 +36,7 @@
   }
 
   const CONFIG = {
-    CATALOG_ENDPOINT: 'https://script.google.com/macros/s/AKfycby5f25xnoYAmx8xH2ZMW61j8LaEBHo2vKTQhJJVtZ3YpWPnXZuTJvMKBFmi3s9UFjKogg/exec',
+    CATALOG_ENDPOINT: 'https://script.google.com/macros/s/AKfycbxTLMCJqcl5Aro0ye4oQoS8JnzjZqV8eg4Yu-i_z7BR8Ouy29E2v1Sv69YUi6Bl-cJ9Cw/exec',
     CART_STORAGE_KEY: 'e-hookah-cart',
     MAX_QUANTITY: 99,
     CATALOG_TIMEOUT_MS: 15000,
