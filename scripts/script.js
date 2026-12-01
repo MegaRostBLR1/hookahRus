@@ -695,7 +695,6 @@
     const formFields = {
       name: {
         input: document.getElementById('orderName'),
-        error: document.getElementById('orderNameError'),
         validate(value) {
           if (!value) return 'Введите ФИО.';
           if (value.length < 2) return 'ФИО должно содержать минимум 2 символа.';
@@ -708,7 +707,6 @@
       },
       phone: {
         input: document.getElementById('orderPhone'),
-        error: document.getElementById('orderPhoneError'),
         validate(value) {
           if (!value) return 'Введите номер телефона.';
           if (!/^[+]?\d[\d\s().-]{6,28}\d$/.test(value)) {
@@ -719,19 +717,10 @@
       },
       address: {
         input: document.getElementById('orderAddress'),
-        error: document.getElementById('orderAddressError'),
         validate(value) {
           if (!value) return 'Введите адрес доставки.';
           if (value.length < 5) return 'Введите полный адрес доставки.';
           if (value.length > 200) return 'Адрес не должен превышать 200 символов.';
-          return '';
-        }
-      },
-      comment: {
-        input: document.getElementById('orderComment'),
-        error: document.getElementById('orderCommentError'),
-        validate(value) {
-          if (value.length > 500) return 'Комментарий не должен превышать 500 символов.';
           return '';
         }
       }
@@ -741,7 +730,6 @@
       const value = field.input.value.trim();
       const message = field.validate(value);
 
-      field.error.textContent = message;
       field.input.setAttribute('aria-invalid', String(Boolean(message)));
       field.input.classList.toggle('is-invalid', Boolean(message));
 
@@ -802,10 +790,22 @@
       if (lastFocusedElement) lastFocusedElement.focus();
     }
 
+    function areFieldsValid() {
+      return Object.values(formFields).every((field) => {
+        return !field.validate(field.input.value.trim());
+      });
+    }
+
     Object.values(formFields).forEach((field) => {
       field.input.addEventListener('blur', () => validateField(field));
       field.input.addEventListener('input', () => {
-        if (field.input.classList.contains('is-invalid')) validateField(field);
+        if (!field.input.classList.contains('is-invalid')) return;
+
+        validateField(field);
+
+        if (areFieldsValid()) {
+          setFormStatus('', '');
+        }
       });
     });
 
