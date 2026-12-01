@@ -994,3 +994,78 @@ function normalizeText(value) {
     .trim()
     .replace(/\s+/g, ' ');
 }
+
+
+/**
+ * Округляет денежное значение до 2 знаков.
+ */
+function roundMoney(value) {
+  return Math.round(
+    (Number(value) + Number.EPSILON) * 100
+  ) / 100;
+}
+
+
+/**
+ * Проверяет JSONP callback.
+ *
+ * Разрешены только безопасные JavaScript-идентификаторы.
+ */
+function isValidJsonpCallback(callback) {
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(
+    callback
+  );
+}
+
+
+/**
+ * Унифицированный JSON response.
+ */
+function createJsonResponse(data) {
+  return ContentService
+    .createTextOutput(
+      JSON.stringify(data)
+    )
+    .setMimeType(
+      ContentService.MimeType.JSON
+    );
+}
+
+
+function testTelegram() {
+  const config = getNotificationConfig();
+
+  if (!config.botToken) {
+    throw new Error('Не задан TELEGRAM_BOT_TOKEN');
+  }
+
+  if (!config.chatId) {
+    throw new Error('Не задан TELEGRAM_CHAT_ID');
+  }
+
+  const response = UrlFetchApp.fetch(
+    'https://api.telegram.org/bot' +
+    config.botToken +
+    '/sendMessage',
+    {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({
+        chat_id: config.chatId,
+        text: 'Тест E-Hookah: Telegram подключён.'
+      }),
+      muteHttpExceptions: true
+    }
+  );
+
+  const responseText = response.getContentText();
+
+  console.log(responseText);
+
+  if (response.getResponseCode() < 200 ||
+      response.getResponseCode() >= 300) {
+    throw new Error(
+      'Telegram API error: ' + responseText
+    );
+  }
+}
