@@ -495,6 +495,11 @@
 
       turnstileWidgetPromise = loadTurnstileApi()
         .then((turnstile) => {
+          if (orderModal.hidden) {
+            turnstileWidgetPromise = null;
+            return;
+          }
+
           if (turnstileWidgetId !== null) return;
 
           turnstileWidgetId = turnstile.render(turnstileContainer, {
