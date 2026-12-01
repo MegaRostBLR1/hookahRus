@@ -58,7 +58,8 @@
 
   function formatPrice(value) {
     return new Intl.NumberFormat('ru-RU', {
-      maximumFractionDigits: 2
+      style: 'currency',
+      currency: 'RUB'
     }).format(value);
   }
 
@@ -242,7 +243,7 @@
             <p>${escapeHtml(product.description)}</p>
             <div class="product-price-wrapper">
               <span class="price-label">Цена за комплект:</span>
-              <span class="product-price">${formatPrice(product.price)} руб.</span>
+              <span class="product-price">${formatPrice(product.price)}</span>
             </div>
             <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' ? ' disabled' : ''}>${product.status === 'В наличии' ? 'В корзину' : 'Недоступно'}</button>
           </div>
@@ -478,10 +479,10 @@
             </div>
             <div class="order-cart__details">
               <div class="order-cart__price">
-                <span>${formatPrice(item.price)} руб.</span>
+                <span>${formatPrice(item.price)}</span>
               </div>
               <div class="order-cart__controls">
-                <strong>${formatPrice(item.price * item.quantity)} руб.</strong>
+                <strong>${formatPrice(item.price * item.quantity)}</strong>
                 <button type="button" class="order-cart__quantity-btn" data-cart-action="decrease" data-product-id="${escapeHtml(item.id)}" aria-label="Уменьшить количество ${escapeHtml(item.name)}">−</button>
                 <span aria-label="Количество: ${item.quantity}">${item.quantity}</span>
                 <button type="button" class="order-cart__quantity-btn" data-cart-action="increase" data-product-id="${escapeHtml(item.id)}" aria-label="Увеличить количество ${escapeHtml(item.name)}"${item.quantity >= CONFIG.MAX_QUANTITY ? ' disabled' : ''}>+</button>
@@ -491,7 +492,7 @@
         `).join('');
       }
 
-      orderCartTotal.textContent = `${formatPrice(getCartTotal())} руб.`;
+      orderCartTotal.textContent = `${formatPrice(getCartTotal())}`;
     }
 
     function addProduct(productId) {
@@ -554,12 +555,12 @@
       orderModalSummary.innerHTML = items.map((item) => `
         <div class="order-modal__summary-item">
           <span>${escapeHtml(item.name)} × ${item.quantity}</span>
-          <strong>${formatPrice(item.price * item.quantity)} руб.</strong>
+          <strong>${formatPrice(item.price * item.quantity)}</strong>
         </div>
       `).join('') + `
         <div class="order-modal__summary-total">
           <span>Итого</span>
-          <strong>${formatPrice(getCartTotal())} руб.</strong>
+          <strong>${formatPrice(getCartTotal())}</strong>
         </div>
       `;
     }
