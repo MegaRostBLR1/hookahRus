@@ -503,8 +503,9 @@ function getCatalog() {
     if (!visible) continue;
 
     const id = String(row[indexes['ID']] || '').trim();
-    const rawSortOrder = String(row[indexes['Порядок']] || '').trim();
-    const sortOrder = rawSortOrder ? Number(rawSortOrder) : i;
+    const rawSortOrder = row[indexes['Порядок']];
+    const hasSortOrder = rawSortOrder !== '' && rawSortOrder !== null;
+    const sortOrder = hasSortOrder ? Number(rawSortOrder) : i;
 
     const product = {
       'ID': id,
