@@ -806,7 +806,7 @@
 
       const formData = new FormData(orderForm);
       const payload = {
-        website: String(formData.get('website') || '').trim(),
+        website: String(formData.get('fax_number') || '').trim(),
         items: items.map((item) => ({
           id: item.id,
           quantity: item.quantity
