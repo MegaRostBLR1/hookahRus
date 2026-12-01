@@ -52,21 +52,15 @@
   initYear();
   loadCatalog();
 
-  function getProductId(name) {
-    const normalizedName = String(name)
-      .trim()
-      .toLowerCase();
-
-    const productIds = {
-      'e-hookah air one': 'air-one',
-      'e-hookah air one pro': 'air-one-pro'
-    };
-
-    return productIds[normalizedName] || 'product';
-  }
-
   function getStatusClass(status) {
     return status === 'В наличии' ? 'available' : 'none';
+  }
+
+  function formatPrice(value) {
+    return new Intl.NumberFormat('ru-RU', {
+      style: 'currency',
+      currency: 'RUB'
+    }).format(value);
   }
 
   function normalizeCatalogProducts(catalog) {
@@ -79,32 +73,43 @@
     let skippedItems = 0;
 
     catalog.forEach((item) => {
+      const id = String(item['ID'] || '').trim();
       const name = String(item['Название'] || '').trim();
       const description = String(item['Описание'] || '').trim();
-      const price = Number(item['Цена, BYN']);
+      const price = Number(item['Цена, RUB']);
       const status = String(item['Статус'] || '').trim();
       const desktopImage = String(item['Фото товара'] || '').trim();
-      const mobileImage = String(item['Фото товара (мобильное)'] || '').trim();
+      const mobileImage = String(item['Фото товара (мобильное)'] || '').trim() || desktopImage;
       const accessoriesDesktop = String(item['Фото комплектации'] || '').trim();
-      const accessoriesMobile = String(item['Фото комплектации (мобильное)'] || '').trim();
+      const accessoriesMobile = String(item['Фото комплектации (мобильное)'] || '').trim() || accessoriesDesktop;
 
-      if (!name || !description || !Number.isFinite(price) || price < 0 || !status || !desktopImage || !mobileImage || !accessoriesDesktop || !accessoriesMobile) {
-        skippedItems += 1;
+      const isVisible = String(item['Показывать на сайте'] ?? 'Да')
+        .trim()
+        .toLowerCase();
+
+      if (['нет', 'false', '0', 'no'].includes(isVisible)) {
         return;
       }
 
-      const baseId = getProductId(name);
-      let id = baseId;
-      let suffix = 2;
-
-      while (usedIds.has(id)) {
-        id = baseId + '-' + suffix;
-        suffix += 1;
+      if (
+        !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(id) ||
+        usedIds.has(id) ||
+        !name ||
+        !description ||
+        !Number.isFinite(price) ||
+        price < 0 ||
+        !status ||
+        !desktopImage ||
+        !accessoriesDesktop
+      ) {
+        skippedItems += 1;
+        return;
       }
 
       usedIds.add(id);
 
       products[id] = {
+        id,
         name,
         description,
         price,
@@ -238,7 +243,7 @@
             <p>${escapeHtml(product.description)}</p>
             <div class="product-price-wrapper">
               <span class="price-label">Цена за комплект:</span>
-              <span class="product-price">${escapeHtml(product.price)} руб.</span>
+              <span class="product-price">${formatPrice(product.price)}</span>
             </div>
             <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' ? ' disabled' : ''}>${product.status === 'В наличии' ? 'В корзину' : 'Недоступно'}</button>
           </div>
@@ -454,10 +459,6 @@
       return getCartItems().reduce((total, item) => total + item.price * item.quantity, 0);
     }
 
-    function formatPrice(value) {
-      return new Intl.NumberFormat('ru-RU').format(value);
-    }
-
     function renderCart() {
       const items = getCartItems();
       const totalQuantity = items.reduce((total, item) => total + item.quantity, 0);
@@ -478,10 +479,10 @@
             </div>
             <div class="order-cart__details">
               <div class="order-cart__price">
-                <span>${formatPrice(item.price)} руб.</span>
+                <span>${formatPrice(item.price)}</span>
               </div>
               <div class="order-cart__controls">
-                <strong>${formatPrice(item.price * item.quantity)} руб.</strong>
+                <strong>${formatPrice(item.price * item.quantity)}</strong>
                 <button type="button" class="order-cart__quantity-btn" data-cart-action="decrease" data-product-id="${escapeHtml(item.id)}" aria-label="Уменьшить количество ${escapeHtml(item.name)}">−</button>
                 <span aria-label="Количество: ${item.quantity}">${item.quantity}</span>
                 <button type="button" class="order-cart__quantity-btn" data-cart-action="increase" data-product-id="${escapeHtml(item.id)}" aria-label="Увеличить количество ${escapeHtml(item.name)}"${item.quantity >= CONFIG.MAX_QUANTITY ? ' disabled' : ''}>+</button>
@@ -491,7 +492,7 @@
         `).join('');
       }
 
-      orderCartTotal.textContent = `${formatPrice(getCartTotal())} руб.`;
+      orderCartTotal.textContent = `${formatPrice(getCartTotal())}`;
     }
 
     function addProduct(productId) {
@@ -554,12 +555,12 @@
       orderModalSummary.innerHTML = items.map((item) => `
         <div class="order-modal__summary-item">
           <span>${escapeHtml(item.name)} × ${item.quantity}</span>
-          <strong>${formatPrice(item.price * item.quantity)} руб.</strong>
+          <strong>${formatPrice(item.price * item.quantity)}</strong>
         </div>
       `).join('') + `
         <div class="order-modal__summary-total">
           <span>Итого</span>
-          <strong>${formatPrice(getCartTotal())} руб.</strong>
+          <strong>${formatPrice(getCartTotal())}</strong>
         </div>
       `;
     }
