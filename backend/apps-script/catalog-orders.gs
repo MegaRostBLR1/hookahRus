@@ -1284,6 +1284,23 @@ function createJsonResponse(data) {
 }
 
 
+function testCatalogConnection() {
+  const spreadsheet = getSpreadsheet_();
+  const products = getCatalog();
+
+  const result = {
+    spreadsheetName: spreadsheet.getName(),
+    productCount: products.length,
+    productIds: products.map(function(product) {
+      return product['ID'];
+    })
+  };
+
+  console.log(JSON.stringify(result));
+  return result;
+}
+
+
 function testTelegram() {
   const config = getNotificationConfig();
 
