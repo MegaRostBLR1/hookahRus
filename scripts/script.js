@@ -66,16 +66,6 @@
     let skippedItems = 0;
 
     catalog.forEach((item) => {
-      const name = S  function normalizeCatalogProducts(catalog) {
-    if (!Array.isArray(catalog)) {
-      throw new Error('Каталог имеет неверный формат');
-    }
-
-    const products = {};
-    const usedIds = new Set();
-    let skippedItems = 0;
-
-    catalog.forEach((item) => {
       const id = String(item['ID'] || '').trim();
       const name = String(item['Название'] || '').trim();
       const description = String(item['Описание'] || '').trim();
@@ -137,7 +127,13 @@
 
     return products;
   }
-age__loading"' : '') + '>' + escapeHtml(message) + '</p>' +
+
+  function showCatalogMessage(message, canRetry, isLoading = false) {
+    const catalog = document.getElementById('productCatalog');
+    if (!catalog) return;
+
+    catalog.innerHTML = '<div class="catalog-message" role="status">' +
+      '<p' + (isLoading ? ' class="catalog-message__loading"' : '') + '>' + escapeHtml(message) + '</p>' +
       (canRetry ? '<button class="btn btn-primary catalog-retry-btn" type="button">Повторить загрузку</button>' : '') +
       '</div>';
 
