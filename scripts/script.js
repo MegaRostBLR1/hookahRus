@@ -56,6 +56,12 @@
     return status === 'В наличии' ? 'available' : 'none';
   }
 
+  function formatPrice(value) {
+    return new Intl.NumberFormat('ru-RU', {
+      maximumFractionDigits: 2
+    }).format(value);
+  }
+
   function normalizeCatalogProducts(catalog) {
     if (!Array.isArray(catalog)) {
       throw new Error('Каталог имеет неверный формат');
@@ -69,7 +75,7 @@
       const id = String(item['ID'] || '').trim();
       const name = String(item['Название'] || '').trim();
       const description = String(item['Описание'] || '').trim();
-      const price = Number(item['Цена, BYN']);
+      const price = Number(item['Цена, RUB']);
       const status = String(item['Статус'] || '').trim();
       const desktopImage = String(item['Фото товара'] || '').trim();
       const mobileImage = String(item['Фото товара (мобильное)'] || '').trim() || desktopImage;
@@ -236,7 +242,7 @@
             <p>${escapeHtml(product.description)}</p>
             <div class="product-price-wrapper">
               <span class="price-label">Цена за комплект:</span>
-              <span class="product-price">${escapeHtml(product.price)} руб.</span>
+              <span class="product-price">${formatPrice(product.price)} руб.</span>
             </div>
             <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' ? ' disabled' : ''}>${product.status === 'В наличии' ? 'В корзину' : 'Недоступно'}</button>
           </div>
@@ -450,10 +456,6 @@
 
     function getCartTotal() {
       return getCartItems().reduce((total, item) => total + item.price * item.quantity, 0);
-    }
-
-    function formatPrice(value) {
-      return new Intl.NumberFormat('ru-RU').format(value);
     }
 
     function renderCart() {
