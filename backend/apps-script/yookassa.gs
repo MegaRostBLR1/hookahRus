@@ -512,7 +512,8 @@ function ykGetPaymentOrderItems_(paymentRow, config) {
 
     if (!id || !name || !Number.isInteger(quantity) || quantity < 1 ||
         !Number.isFinite(unitPrice) || unitPrice < 0 ||
-        !Number.isFinite(total) || total < 0) {
+        !Number.isFinite(total) || total < 0 ||
+        Math.round(unitPrice * 100) * quantity !== Math.round(total * 100)) {
       throw new Error('Снимок состава заказа повреждён.');
     }
 
@@ -615,7 +616,7 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
 
   var itemsText = items.map(function(item) {
     return item.name + ' × ' + item.quantity + ' = ' + formatRubles_(item.total);
-  }).join('\\n');
+  }).join('\n');
   var quantities = items.map(function(item) { return item.quantity; }).join(', ');
   var createdAt = paymentRow[1] instanceof Date ? paymentRow[1] : new Date(paymentRow[1]);
   var paymentDate = paidAt instanceof Date ? paidAt : new Date(paidAt);
@@ -896,6 +897,13 @@ function ykGetPaymentsSheet_(config) {
 
   if (!sheet) {
     sheet = spreadsheet.insertSheet(config.paymentsSheetName);
+    sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
+      .setValues([YK_PAYMENT_HEADERS_]);
+    sheet.setFrozenRows(1);
+    return sheet;
+  }
+
+  if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
       .setValues([YK_PAYMENT_HEADERS_]);
     sheet.setFrozenRows(1);
