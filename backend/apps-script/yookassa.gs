@@ -657,10 +657,10 @@ function ykBuildPaymentStatusFormula_(sheet) {
     ? ';'
     : ',';
 
-  return '=IF(COUNTA(RC[4]' + separator + 'RC[17])=0' + separator +
+  return '=IF(COUNTA(RC[5]' + separator + 'RC[17])=0' + separator +
     '""' + separator +
-    'IF(RC[4]<>""' + separator +
-      'RC[4]' + separator +
+    'IF(RC[5]<>""' + separator +
+      'RC[5]' + separator +
       'IF(RC[17]="succeeded"' + separator +
         '"оплачен"' + separator +
         'IF(RC[17]="creation_failed"' + separator +
