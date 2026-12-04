@@ -1522,7 +1522,7 @@ function ykMigratePaymentRegisterAndProtectStatus() {
  * Creates or updates exactly one row in the regular Orders sheet.
  * Existing columns and the hidden request-id column are preserved.
  */
-function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
+function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt, paymentMeta) {
   if (typeof CONFIG === 'undefined' || !CONFIG.ORDER_HEADERS ||
       typeof safeSheetText_ !== 'function' || typeof formatRubles_ !== 'function') {
     throw new Error('Не загружены функции основного модуля заказов.');
@@ -1591,7 +1591,7 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
   var paymentId = String(paymentRow[YK_PAYMENT_COLUMN_.paymentId] || '').trim();
   var amount = Number(paymentRow[YK_PAYMENT_COLUMN_.amount]);
   var currency = String(paymentRow[YK_PAYMENT_COLUMN_.currency] || '').trim();
-  var isTestPayment = paymentRow[YK_PAYMENT_COLUMN_.testMode] === true || String(paymentRow[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true';
+  var isTestPayment = Boolean(paymentMeta && paymentMeta.testMode);
 
   if (!orderId || !requestId || !paymentId || !Number.isFinite(amount) || amount <= 0) {
     throw new Error('В платёжной записи не хватает обязательных данных заказа.');
@@ -1955,21 +1955,35 @@ function ykGetPaymentsSheet_(config) {
   ykMigratePaymentSheet_(sheet, oldHeaders, config);
   return sheet;
 }
-function ykFindPaymentByRequestId_(sheet,requestId){
-  var values=sheet.getDataRange().getValues();
-  for(var i=1;i<values.length;i+=1){
-    var row=values[i];
-    if(String(row[YK_PAYMENT_COLUMN_.requestId])!==requestId)continue;
+function ykFindPaymentByRequestId_(sheet, requestId, metaSheet) {
+  var values = sheet.getDataRange().getValues();
+  for (var i = 1; i < values.length; i += 1) {
+    var row = values[i];
+    if (String(row[YK_PAYMENT_COLUMN_.requestId]) !== requestId) continue;
+
+    var orderId = String(row[YK_PAYMENT_COLUMN_.orderId] || '');
+    var meta = ykGetPaymentMeta_(metaSheet, orderId);
+
     return {
-      row:i+1,orderId:String(row[YK_PAYMENT_COLUMN_.orderId]),
-      idempotenceKey:String(row[YK_PAYMENT_COLUMN_.idempotenceKey]),
-      paymentId:String(row[YK_PAYMENT_COLUMN_.paymentId]),amount:String(row[YK_PAYMENT_COLUMN_.amount]),
-      currency:String(row[YK_PAYMENT_COLUMN_.currency]),providerStatus:String(row[YK_PAYMENT_COLUMN_.providerStatus]),
-      confirmationUrl:String(row[YK_PAYMENT_COLUMN_.confirmationUrl]),cartItems:String(row[YK_PAYMENT_COLUMN_.cartItems]||''),
-      statusToken:String(row[YK_PAYMENT_COLUMN_.statusToken]),customerName:String(row[YK_PAYMENT_COLUMN_.customerName]),
-      customerPhone:String(row[YK_PAYMENT_COLUMN_.customerPhone]),customerAddress:String(row[YK_PAYMENT_COLUMN_.customerAddress]),
-      customerComment:String(row[YK_PAYMENT_COLUMN_.customerComment]),customerEmail:String(row[YK_PAYMENT_COLUMN_.customerEmail]||''),orderComposition:String(row[YK_PAYMENT_COLUMN_.orderComposition]||''),
-      orderSyncStatus:String(row[YK_PAYMENT_COLUMN_.orderSyncStatus]||'')
+      row: i + 1,
+      orderId: orderId,
+      idempotenceKey: String(row[YK_PAYMENT_COLUMN_.idempotenceKey]),
+      paymentId: String(row[YK_PAYMENT_COLUMN_.paymentId]),
+      amount: String(row[YK_PAYMENT_COLUMN_.amount]),
+      currency: String(row[YK_PAYMENT_COLUMN_.currency]),
+      providerStatus: String(row[YK_PAYMENT_COLUMN_.providerStatus]),
+      confirmationUrl: String(row[YK_PAYMENT_COLUMN_.confirmationUrl]),
+      cartItems: meta.cartItems,
+      testMode: meta.testMode,
+      paidAt: meta.paidAt,
+      statusToken: String(row[YK_PAYMENT_COLUMN_.statusToken]),
+      customerName: String(row[YK_PAYMENT_COLUMN_.customerName]),
+      customerPhone: String(row[YK_PAYMENT_COLUMN_.customerPhone]),
+      customerAddress: String(row[YK_PAYMENT_COLUMN_.customerAddress]),
+      customerComment: String(row[YK_PAYMENT_COLUMN_.customerComment]),
+      customerEmail: String(row[YK_PAYMENT_COLUMN_.customerEmail] || ''),
+      orderComposition: String(row[YK_PAYMENT_COLUMN_.orderComposition] || ''),
+      orderSyncStatus: meta.orderSyncStatus
     };
   }
   return null;
