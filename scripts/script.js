@@ -431,6 +431,9 @@
     let isCartOpen = false;
     let activeRequestId = '';
     let activeRequestFingerprint = '';
+    let pendingPaymentConfirmationUrl = '';
+    let pendingPaymentFingerprint = '';
+    let paymentRevision = 0;
     let turnstileApiPromise = null;
     let turnstileWidgetPromise = null;
     let turnstileWidgetId = null;
@@ -485,9 +488,22 @@
 
       if (orderSubmit) {
         orderSubmit.textContent = isOnlinePaymentSelected
-          ? 'Перейти к тестовой оплате'
+          ? (pendingPaymentConfirmationUrl ? 'Оплатить' : 'Сформировать платёж')
           : 'Отправить заявку';
       }
+    }
+
+    function clearPendingPayment() {
+      const hadPendingPayment = Boolean(pendingPaymentConfirmationUrl);
+      pendingPaymentConfirmationUrl = '';
+      pendingPaymentFingerprint = '';
+      paymentRevision += 1;
+
+      if (hadPendingPayment) {
+        setFormStatus('', '');
+      }
+
+      updateCheckoutMethodUI();
     }
 
     function loadTurnstileApi() {
@@ -672,6 +688,7 @@
       if (!product || product.status !== 'В наличии') return;
       const nextQuantity = Math.min((cart.get(productId) || 0) + 1, CONFIG.MAX_QUANTITY);
       cart.set(productId, nextQuantity);
+      clearPendingPayment();
       saveCart();
       isCartOpen = true;
       setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, window.innerWidth <= 600);
@@ -697,6 +714,7 @@
       const quantity = Math.max(1, Math.min(nextQuantity, CONFIG.MAX_QUANTITY));
 
       cart.set(productId, quantity);
+      clearPendingPayment();
       saveCart();
       renderCart();
     }
@@ -704,6 +722,7 @@
     function removeProduct(productId) {
       if (!cart.has(productId)) return;
       cart.delete(productId);
+      clearPendingPayment();
       saveCart();
 
       if (cart.size === 0) {
@@ -715,6 +734,7 @@
     }
 
     function clearCart() {
+      clearPendingPayment();
       cart.clear();
       saveCart();
       isCartOpen = false;
@@ -893,7 +913,18 @@
     openOrderModal.addEventListener('click', openModal);
     closeOrderModal.addEventListener('click', closeModal);
     checkoutMethodOptions.forEach((input) => {
-      input.addEventListener('change', updateCheckoutMethodUI);
+      input.addEventListener('change', () => {
+        clearPendingPayment();
+        updateCheckoutMethodUI();
+      });
+    });
+    orderForm.addEventListener('input', (event) => {
+      const orderFields = ['name', 'phone', 'address', 'comment', 'email', 'fax_number'];
+      if (orderFields.includes(event.target.name)) clearPendingPayment();
+    });
+    orderForm.addEventListener('change', (event) => {
+      const orderFields = ['name', 'phone', 'address', 'comment', 'email', 'fax_number'];
+      if (orderFields.includes(event.target.name)) clearPendingPayment();
     });
     updateCheckoutMethodUI();
 
@@ -933,6 +964,7 @@
       if (event.key !== CONFIG.CART_STORAGE_KEY) return;
 
       cart.clear();
+      clearPendingPayment();
 
       try {
         const storedCart = JSON.parse(event.newValue || '[]');
@@ -991,34 +1023,6 @@
       }
 
       const isOnlinePayment = getCheckoutMethod() === 'payment';
-      let paymentWindow = null;
-
-      function closePaymentWindow() {
-        if (paymentWindow && !paymentWindow.closed) {
-          paymentWindow.close();
-        }
-
-        paymentWindow = null;
-      }
-
-      // Reserve a tab during the click. Browsers block window.open() after
-      // the asynchronous payment-creation request has completed.
-      if (isOnlinePayment) {
-        paymentWindow = window.open('about:blank', '_blank');
-
-        if (!paymentWindow) {
-          setFormStatus(
-            'Браузер заблокировал открытие новой вкладки. Разрешите всплывающие окна для сайта и повторите попытку.',
-            'error'
-          );
-          return;
-        }
-
-        paymentWindow.opener = null;
-        paymentWindow.document.title = 'Подготовка оплаты';
-        paymentWindow.document.body.textContent = 'Формируем платёж. Страница ЮKassa откроется автоматически…';
-      }
-
       const formData = new FormData(orderForm);
       const payload = {
         website: String(formData.get('fax_number') || '').trim(),
@@ -1041,6 +1045,27 @@
         checkoutMethod: isOnlinePayment ? 'payment' : 'request'
       });
 
+      if (isOnlinePayment && pendingPaymentConfirmationUrl) {
+        if (pendingPaymentFingerprint === requestFingerprint) {
+          const paymentWindow = window.open(pendingPaymentConfirmationUrl, '_blank');
+
+          if (!paymentWindow) {
+            setFormStatus(
+              'Браузер заблокировал открытие новой вкладки. Разрешите всплывающие окна для сайта и нажмите «Оплатить» ещё раз.',
+              'error'
+            );
+            return;
+          }
+
+          paymentWindow.opener = null;
+          setFormStatus('Страница оплаты YooKassa открыта в новой вкладке.', 'success');
+          return;
+        }
+
+        clearPendingPayment();
+      }
+
+      const submittedPaymentRevision = paymentRevision;
       let turnstileToken = '';
 
       if (CONFIG.TURNSTILE_SITE_KEY) {
@@ -1048,7 +1073,6 @@
           try {
             await initializeTurnstileWidget();
           } catch (error) {
-            closePaymentWindow();
             console.error('Turnstile initialization failed:', error);
             setTurnstileError('Не удалось загрузить проверку безопасности. Попробуйте обновить страницу.');
             return;
@@ -1064,7 +1088,6 @@
         }
 
         if (!turnstileToken) {
-          closePaymentWindow();
           setTurnstileError('Подтвердите проверку безопасности перед отправкой заявки.');
           return;
         }
@@ -1120,7 +1143,7 @@
           const payment = result.payment;
 
           if (payment && payment.status === 'succeeded') {
-            closePaymentWindow();
+            clearPendingPayment();
             setFormStatus('Этот тестовый платёж уже завершён.', 'success');
             return;
           }
@@ -1129,13 +1152,16 @@
             throw new Error('Не удалось получить ссылку на тестовую оплату. Обновите страницу и попробуйте снова.');
           }
 
-          if (!paymentWindow || paymentWindow.closed) {
-            throw new Error('Вкладка оплаты была закрыта до завершения создания платежа. Повторите попытку.');
+          if (submittedPaymentRevision !== paymentRevision) {
+            throw new Error('Данные заказа изменились во время формирования платежа. Проверьте заказ и сформируйте платёж повторно.');
           }
 
-          paymentWindow.location.replace(payment.confirmation_url);
-          paymentWindow = null;
-          setFormStatus('Платёж сформирован. Страница ЮKassa открыта в новой вкладке.', 'success');
+          pendingPaymentConfirmationUrl = payment.confirmation_url;
+          pendingPaymentFingerprint = requestFingerprint;
+          setFormStatus(
+            'Платёж сформирован. Нажмите «Оплатить», чтобы открыть страницу YooKassa в новой вкладке.',
+            'success'
+          );
           return;
         }
 
@@ -1148,8 +1174,6 @@
 
         window.setTimeout(closeModal, 3000);
       } catch (error) {
-        closePaymentWindow();
-
         if (error.name === 'AbortError') {
           setFormStatus('Сервис не ответил вовремя. Проверьте соединение и попробуйте ещё раз.', 'error');
         } else {
