@@ -615,7 +615,8 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
   }
 
   var itemsText = items.map(function(item) {
-    return item.name + ' × ' + item.quantity + ' = ' + formatRubles_(item.total);
+    return item.name + ' [ID: ' + item.id + '] × ' + item.quantity +
+      ' (' + formatRubles_(item.unit_price) + ' / шт.) = ' + formatRubles_(item.total);
   }).join('\n');
   var quantities = items.map(function(item) { return item.quantity; }).join(', ');
   var createdAt = paymentRow[1] instanceof Date ? paymentRow[1] : new Date(paymentRow[1]);
