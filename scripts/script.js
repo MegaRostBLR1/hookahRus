@@ -421,9 +421,6 @@
     const checkoutRequestOption = orderForm.querySelector('input[name="checkoutMethod"][value="request"]');
     const checkoutPaymentOption = orderForm.querySelector('input[name="checkoutMethod"][value="payment"]');
     const checkoutPaymentDescription = document.getElementById('checkoutPaymentDescription');
-    const isYooKassaTestMode =
-      new URLSearchParams(window.location.search).get('yk_test') === '1';
-
     if (!orderCart || !orderForm || orderFormInitialized) return;
 
     orderFormInitialized = true;
@@ -445,14 +442,12 @@
 
     function getCheckoutMethod() {
       const selectedMethod = orderForm.querySelector('input[name="checkoutMethod"]:checked');
-      return isYooKassaTestMode && selectedMethod?.value === 'payment'
-        ? 'payment'
-        : 'request';
+      return selectedMethod?.value === 'payment' ? 'payment' : 'request';
     }
 
     function updateCheckoutMethodUI() {
       if (checkoutPaymentOption) {
-        checkoutPaymentOption.disabled = !isYooKassaTestMode;
+        checkoutPaymentOption.disabled = false;
       }
 
       checkoutMethodOptions.forEach((input) => {
@@ -464,9 +459,8 @@
       });
 
       if (checkoutPaymentDescription) {
-        checkoutPaymentDescription.textContent = isYooKassaTestMode
-          ? 'Тестовый платёж: реальные деньги не списываются.'
-          : 'Онлайн-оплата временно недоступна: продолжается тестирование.';
+        checkoutPaymentDescription.textContent =
+          'Тестовая оплата YooKassa: реальные деньги не списываются.';
       }
 
       const isOnlinePaymentSelected = getCheckoutMethod() === 'payment';
