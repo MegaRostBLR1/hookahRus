@@ -12,17 +12,25 @@ var YK_PAYMENT_HEADERS_ = [
   "Дата создания","Состав заказа","Сумма","Валюта","Статус платежа",
   "Имя клиента","Телефон клиента","Адрес клиента","Комментарий клиента","Email клиента",
   "ID заказа","ID запроса клиента","Ключ защиты от повторов","ID платежа",
-  "Ссылка на оплату","Дата оплаты","Тестовый режим","Состав корзины (ID × количество)",
-  "Токен проверки статуса","Последняя ошибка","Статус переноса в «Заявка»",
-  "Статус ЮKassa (служебный)","Статус письма об оплате",
-  "Статус уведомления Telegram","Статус уведомления Email"
+  "Ссылка на оплату","Токен проверки статуса","Статус ЮKassa (служебный)",
+  "Статус письма об оплате","Статус уведомления Telegram","Статус уведомления Email"
 ];
 var YK_PAYMENT_COLUMN_ = {
   createdAt:0,orderComposition:1,amount:2,currency:3,status:4,customerName:5,
   customerPhone:6,customerAddress:7,customerComment:8,customerEmail:9,
   orderId:10,requestId:11,idempotenceKey:12,paymentId:13,confirmationUrl:14,
-  paidAt:15,testMode:16,cartItems:17,statusToken:18,lastError:19,orderSyncStatus:20,
-  providerStatus:21,receiptEmailStatus:22,sellerTelegramStatus:23,sellerEmailStatus:24
+  statusToken:15,providerStatus:16,receiptEmailStatus:17,sellerTelegramStatus:18,
+  sellerEmailStatus:19
+};
+
+var YK_PAYMENT_META_SHEET_NAME_ = "YK_PaymentMeta";
+var YK_PAYMENT_META_HEADERS_ = [
+  "ID заказа","Дата оплаты","Тестовый режим",
+  "Состав корзины (ID × количество)","Последняя ошибка",
+  "Статус переноса в «Заявка»"
+];
+var YK_PAYMENT_META_COLUMN_ = {
+  orderId:0,paidAt:1,testMode:2,cartItems:3,lastError:4,orderSyncStatus:5
 };
 
 var YK_PAYMENT_PREVIOUS_HEADERS_ = [
@@ -130,6 +138,7 @@ function ykProcessWebhook_(request) {
 
   var config = ykGetConfig_();
   var sheet = ykGetPaymentsSheet_(config);
+  var metaSheet = ykGetPaymentMetaSheet_(config);
   var paymentRowNumber = ykFindPaymentRowByPaymentId_(sheet, paymentId);
 
   if (!paymentRowNumber) {
@@ -144,8 +153,8 @@ function ykProcessWebhook_(request) {
   var expectedRequestId = String(row[YK_PAYMENT_COLUMN_.requestId] || '');
   var expectedAmount = Number(row[YK_PAYMENT_COLUMN_.amount]);
   var expectedCurrency = String(row[YK_PAYMENT_COLUMN_.currency] || '');
-  var rowIsTestPayment = row[YK_PAYMENT_COLUMN_.testMode] === true ||
-    String(row[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true';
+  var paymentMeta = ykGetPaymentMeta_(metaSheet, expectedOrderId);
+  var rowIsTestPayment = paymentMeta.testMode;
 
   if (!expectedOrderId || !expectedRequestId || !rowIsTestPayment) {
     throw new Error('Local payment record is incomplete or is not a test payment.');
@@ -181,12 +190,10 @@ function ykProcessWebhook_(request) {
     sheet.getRange(
       paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
     ).setValue('succeeded');
-    sheet.getRange(
-      paymentRowNumber, YK_PAYMENT_COLUMN_.paidAt + 1
-    ).setValue(paidAt);
-    sheet.getRange(
-      paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
-    ).clearContent();
+    ykSetPaymentMeta_(metaSheet, expectedOrderId, {
+      paidAt: paidAt,
+      lastError: ''
+    });
     ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
 
     // This function is idempotent: the order row is keyed by order/request ID,
@@ -207,12 +214,10 @@ function ykProcessWebhook_(request) {
     sheet.getRange(
       paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
     ).setValue('canceled');
-    sheet.getRange(
-      paymentRowNumber, YK_PAYMENT_COLUMN_.paidAt + 1
-    ).clearContent();
-    sheet.getRange(
-      paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
-    ).clearContent();
+    ykSetPaymentMeta_(metaSheet, expectedOrderId, {
+      paidAt: '',
+      lastError: ''
+    });
     ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
 
     return {
@@ -246,6 +251,122 @@ function ykProcessWebhook_(request) {
   throw new Error('Unexpected YooKassa payment status: ' + providerStatus);
 }
 
+
+/**
+ * Returns the private technical sheet used to keep operational fields out of
+ * the visible payment register. The data is keyed by the stable order ID.
+ */
+function ykGetPaymentMetaSheet_(config) {
+  var spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
+  var sheet = spreadsheet.getSheetByName(YK_PAYMENT_META_SHEET_NAME_);
+
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(YK_PAYMENT_META_SHEET_NAME_);
+    sheet.getRange(1, 1, 1, YK_PAYMENT_META_HEADERS_.length)
+      .setValues([YK_PAYMENT_META_HEADERS_]);
+    sheet.setFrozenRows(1);
+    sheet.hideSheet();
+    return sheet;
+  }
+
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, YK_PAYMENT_META_HEADERS_.length)
+      .setValues([YK_PAYMENT_META_HEADERS_]);
+  } else {
+    var headers = sheet.getRange(1, 1, 1, YK_PAYMENT_META_HEADERS_.length)
+      .getDisplayValues()[0]
+      .map(function(value) { return String(value || '').trim(); });
+    var valid = YK_PAYMENT_META_HEADERS_.every(function(header, index) {
+      return headers[index] === header;
+    });
+    if (!valid) {
+      throw new Error('Структура скрытого листа технических данных платежей не распознана. Данные не изменены.');
+    }
+  }
+
+  sheet.hideSheet();
+  return sheet;
+}
+
+function ykFindPaymentMetaRow_(metaSheet, orderId) {
+  var lastRow = metaSheet.getLastRow();
+  if (lastRow < 2 || !orderId) return 0;
+
+  var match = metaSheet.getRange(
+    2, YK_PAYMENT_META_COLUMN_.orderId + 1, lastRow - 1, 1
+  ).createTextFinder(String(orderId))
+    .matchCase(true)
+    .matchEntireCell(true)
+    .findNext();
+
+  return match ? match.getRow() : 0;
+}
+
+function ykGetPaymentMeta_(metaSheet, orderId) {
+  var rowNumber = ykFindPaymentMetaRow_(metaSheet, orderId);
+  var values = rowNumber
+    ? metaSheet.getRange(rowNumber, 1, 1, YK_PAYMENT_META_HEADERS_.length).getValues()[0]
+    : [];
+
+  return {
+    row: rowNumber,
+    orderId: String(orderId || ''),
+    paidAt: values[YK_PAYMENT_META_COLUMN_.paidAt] || '',
+    testMode: values[YK_PAYMENT_META_COLUMN_.testMode] === true ||
+      String(values[YK_PAYMENT_META_COLUMN_.testMode]).toLowerCase() === 'true',
+    cartItems: String(values[YK_PAYMENT_META_COLUMN_.cartItems] || ''),
+    lastError: String(values[YK_PAYMENT_META_COLUMN_.lastError] || ''),
+    orderSyncStatus: String(values[YK_PAYMENT_META_COLUMN_.orderSyncStatus] || '')
+  };
+}
+
+function ykSetPaymentMeta_(metaSheet, orderId, updates) {
+  var id = String(orderId || '').trim();
+  if (!id) throw new Error('Нельзя сохранить технические данные платежа без ID заказа.');
+
+  var rowNumber = ykFindPaymentMetaRow_(metaSheet, id);
+  var values = rowNumber
+    ? metaSheet.getRange(rowNumber, 1, 1, YK_PAYMENT_META_HEADERS_.length).getValues()[0]
+    : [id, '', true, '', '', ''];
+  var fields = {
+    paidAt: YK_PAYMENT_META_COLUMN_.paidAt,
+    testMode: YK_PAYMENT_META_COLUMN_.testMode,
+    cartItems: YK_PAYMENT_META_COLUMN_.cartItems,
+    lastError: YK_PAYMENT_META_COLUMN_.lastError,
+    orderSyncStatus: YK_PAYMENT_META_COLUMN_.orderSyncStatus
+  };
+
+  Object.keys(fields).forEach(function(key) {
+    if (Object.prototype.hasOwnProperty.call(updates, key)) {
+      values[fields[key]] = updates[key] === null ? '' : updates[key];
+    }
+  });
+
+  values[YK_PAYMENT_META_COLUMN_.orderId] = id;
+
+  if (rowNumber) {
+    metaSheet.getRange(rowNumber, 1, 1, YK_PAYMENT_META_HEADERS_.length)
+      .setValues([values]);
+  } else {
+    metaSheet.appendRow(values);
+  }
+}
+
+function ykLocalizeNotificationStatus_(status) {
+  var value = String(status || '').trim();
+  if (!value) return '';
+  if (value === 'sent' || value === 'Отправлено') return 'Отправлено';
+  if (value.indexOf('sending:') === 0) return 'Отправка: ' + value.slice('sending:'.length);
+  if (value.indexOf('Отправка:') === 0) return value;
+  if (value.indexOf('error:') === 0) return 'Ошибка: ' + value.slice('error:'.length).trim();
+  if (value.indexOf('Ошибка:') === 0) return value;
+  if (value.indexOf('skipped: existing payment before seller webhook notifications') === 0) {
+    return 'Пропущено: платёж существовал до подключения уведомлений';
+  }
+  if (value.indexOf('skipped:') === 0) return 'Пропущено: ' + value.slice('skipped:'.length).trim();
+  if (value.indexOf('Пропущено:') === 0) return value;
+  return value;
+}
 
 /**
  * Finds a payment row by the provider-generated payment ID.
@@ -344,7 +465,8 @@ function ykCreatePayment_(request) {
     var catalog = ykReadCatalog_(config);
     var calculated = ykCalculateAmount_(cart, catalog);
     var sheet = ykGetPaymentsSheet_(config);
-    var existing = ykFindPaymentByRequestId_(sheet, requestId);
+    var metaSheet = ykGetPaymentMetaSheet_(config);
+    var existing = ykFindPaymentByRequestId_(sheet, requestId, metaSheet);
 
     if (existing) {
       var sameOrder = existing.amount === calculated.amount &&
@@ -402,10 +524,15 @@ function ykCreatePayment_(request) {
     paymentRow[YK_PAYMENT_COLUMN_.orderId] = orderId;
     paymentRow[YK_PAYMENT_COLUMN_.requestId] = requestId;
     paymentRow[YK_PAYMENT_COLUMN_.idempotenceKey] = idempotenceKey;
-    paymentRow[YK_PAYMENT_COLUMN_.testMode] = true;
-    paymentRow[YK_PAYMENT_COLUMN_.cartItems] = ykBuildCartText_(cart);
     paymentRow[YK_PAYMENT_COLUMN_.statusToken] = statusToken;
     sheet.appendRow(paymentRow);
+    ykSetPaymentMeta_(metaSheet, orderId, {
+      testMode: true,
+      cartItems: ykBuildCartText_(cart),
+      paidAt: '',
+      lastError: '',
+      orderSyncStatus: ''
+    });
     ykFormatPaymentsSheet_(sheet);
 
     return ykSendPayment_(
@@ -454,15 +581,15 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
     row[YK_PAYMENT_COLUMN_.paymentId] = response.id;
     row[YK_PAYMENT_COLUMN_.providerStatus] = response.status || 'pending';
     row[YK_PAYMENT_COLUMN_.confirmationUrl] = response.confirmation.confirmation_url;
-    row[YK_PAYMENT_COLUMN_.paidAt] =
-      response.paid ? (response.captured_at || new Date()) : '';
-    row[YK_PAYMENT_COLUMN_.lastError] = '';
     sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).setValues([row]);
+    ykSetPaymentMeta_(ykGetPaymentMetaSheet_(config), orderId, {
+      paidAt: response.paid ? (response.captured_at || new Date()) : '',
+      lastError: ''
+    });
     ykSetPaymentStatusFormula_(sheet, rowNumber);
 
     if (response.status === 'succeeded' && response.paid === true) {
       var paidAt = response.captured_at || new Date();
-      sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.paidAt + 1).setValue(paidAt);
 
       try {
         ykSyncSuccessfulPaymentToOrders_(config, sheet, rowNumber, paidAt);
@@ -481,7 +608,11 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
     };
   } catch (error) {
     sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1).setValue('creation_failed');
-    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.lastError + 1).setValue(String(error.message || error).slice(0, 500));
+    var paymentRow = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
+    ykSetPaymentMeta_(ykGetPaymentMetaSheet_(config), paymentRow[YK_PAYMENT_COLUMN_.orderId], {
+      lastError: String(error.message || error).slice(0, 500)
+    });
+    ykSetPaymentStatusFormula_(sheet, rowNumber);
     throw ykPublicError_('Платёжный сервис временно недоступен. Попробуйте позже.');
   }
 }
@@ -511,6 +642,7 @@ function ykBuildReturnUrl_(baseUrl, orderId, statusToken) {
 function ykReconcilePendingPayments_() {
   var config = ykGetConfig_();
   var sheet = ykGetPaymentsSheet_(config);
+  var metaSheet = ykGetPaymentMetaSheet_(config);
   var values = sheet.getDataRange().getValues();
   if (values.length < 2) return;
 
@@ -518,7 +650,9 @@ function ykReconcilePendingPayments_() {
   for (var i = values.length - 1; i >= 1 && checked < 20; i -= 1) {
     var paymentId = String(values[i][YK_PAYMENT_COLUMN_.paymentId] || '');
     var status = String(values[i][YK_PAYMENT_COLUMN_.providerStatus] || '');
-    var syncStatus = String(values[i][YK_PAYMENT_COLUMN_.orderSyncStatus] || '');
+    var orderId = String(values[i][YK_PAYMENT_COLUMN_.orderId] || '');
+    var paymentMeta = ykGetPaymentMeta_(metaSheet, orderId);
+    var syncStatus = paymentMeta.orderSyncStatus;
     var receiptStatus = String(values[i][YK_PAYMENT_COLUMN_.receiptEmailStatus] || '');
     var telegramStatus = String(values[i][YK_PAYMENT_COLUMN_.sellerTelegramStatus] || '');
     var sellerEmailStatus = String(values[i][YK_PAYMENT_COLUMN_.sellerEmailStatus] || '');
@@ -537,15 +671,16 @@ function ykReconcilePendingPayments_() {
     try {
       if (needsOrderSync || needsReceipt || needsSellerTelegram || needsSellerEmail) {
         ykSyncSuccessfulPaymentToOrders_(
-          config, sheet, i + 1, values[i][YK_PAYMENT_COLUMN_.paidAt] || new Date()
+          config, sheet, i + 1, paymentMeta.paidAt || new Date()
         );
       } else {
-        ykRefreshPaymentStatus_(config, sheet, i + 1, String(values[i][YK_PAYMENT_COLUMN_.orderId]));
+        ykRefreshPaymentStatus_(config, sheet, i + 1, orderId);
       }
     } catch (error) {
       console.error('YooKassa status/sync check failed for ' + paymentId + ':', error);
-      sheet.getRange(i + 1, YK_PAYMENT_COLUMN_.lastError + 1)
-        .setValue(safeSheetText_(String(error.message || error).slice(0, 500)));
+      ykSetPaymentMeta_(metaSheet, orderId, {
+        lastError: safeSheetText_(String(error.message || error).slice(0, 500))
+      });
     }
   }
 }
@@ -576,6 +711,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
 
   var config = ykGetConfig_();
   var sheet = ykGetPaymentsSheet_(config);
+  var metaSheet = ykGetPaymentMetaSheet_(config);
   var values = sheet.getDataRange().getValues();
 
   for (var i = 1; i < values.length; i += 1) {
@@ -584,6 +720,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
         String(row[YK_PAYMENT_COLUMN_.statusToken]) !== validToken) continue;
 
     var status = String(row[YK_PAYMENT_COLUMN_.providerStatus] || 'pending');
+    var paymentMeta = ykGetPaymentMeta_(metaSheet, validOrderId);
     if (row[YK_PAYMENT_COLUMN_.paymentId] &&
         status !== 'succeeded' && status !== 'canceled') {
       try {
@@ -593,7 +730,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
       }
     } else if (row[YK_PAYMENT_COLUMN_.paymentId] &&
                status === 'succeeded' &&
-               (String(row[YK_PAYMENT_COLUMN_.orderSyncStatus] || '') !== 'saved' ||
+               (paymentMeta.orderSyncStatus !== 'saved' ||
                 ykShouldRetryReceiptEmail_(
                   String(row[YK_PAYMENT_COLUMN_.receiptEmailStatus] || '')
                 ) ||
@@ -605,7 +742,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
                 ))) {
       try {
         ykSyncSuccessfulPaymentToOrders_(
-          config, sheet, i + 1, row[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+          config, sheet, i + 1, paymentMeta.paidAt || new Date()
         );
       } catch (error) {
         console.error('YooKassa successful order sync/receipt retry failed:', error);
@@ -633,6 +770,8 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
  */
 function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
   var row = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
+  var metaSheet = ykGetPaymentMetaSheet_(config);
+  var paymentMeta = ykGetPaymentMeta_(metaSheet, expectedOrderId);
   var paymentId = String(row[YK_PAYMENT_COLUMN_.paymentId] || '');
   var currentStatus = String(row[YK_PAYMENT_COLUMN_.providerStatus] || 'pending');
 
@@ -642,7 +781,7 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
 
   if (currentStatus === 'succeeded') {
     ykSyncSuccessfulPaymentToOrders_(
-      config, sheet, rowNumber, row[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+      config, sheet, rowNumber, paymentMeta.paidAt || new Date()
     );
     return currentStatus;
   }
@@ -667,11 +806,11 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
     nextStatus = 'succeeded';
     var paidAt = payment.captured_at || new Date();
 
+    ykSetPaymentMeta_(metaSheet, expectedOrderId, { paidAt: paidAt, lastError: '' });
     ykSyncSuccessfulPaymentToOrders_(config, sheet, rowNumber, paidAt);
-    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.paidAt + 1).setValue(paidAt);
   } else if (payment.status === 'canceled') {
     nextStatus = 'canceled';
-    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.paidAt + 1).clearContent();
+    ykSetPaymentMeta_(metaSheet, expectedOrderId, { paidAt: '' });
   } else if (payment.status === 'waiting_for_capture') {
     nextStatus = 'waiting_for_capture';
   } else if (payment.status === 'pending') {
@@ -682,7 +821,7 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
     sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1).setValue(nextStatus);
   }
 
-  sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.lastError + 1).clearContent();
+  ykSetPaymentMeta_(metaSheet, expectedOrderId, { lastError: '' });
   return nextStatus;
 }
 
@@ -706,25 +845,28 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
       paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
     ).getValues()[0];
     var orderItems = ykGetPaymentOrderItems_(row);
+    var metaSheet = ykGetPaymentMetaSheet_(config);
+    var orderId = String(row[YK_PAYMENT_COLUMN_.orderId] || '');
+    var paymentMeta = ykGetPaymentMeta_(metaSheet, orderId);
+    var paidAtValue = paidAt || paymentMeta.paidAt || new Date();
     var syncError = null;
 
-    if (String(row[YK_PAYMENT_COLUMN_.orderSyncStatus] || '') !== 'saved') {
+    if (paymentMeta.orderSyncStatus !== 'saved') {
       try {
         ykSavePaymentOrderToOrders_(
-          config, row, orderItems,
-          paidAt || row[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+          config, row, orderItems, paidAtValue, paymentMeta
         );
-        paymentSheet.getRange(
-          paymentRowNumber, YK_PAYMENT_COLUMN_.orderSyncStatus + 1
-        ).setValue('saved');
-        paymentSheet.getRange(
-          paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
-        ).clearContent();
+        ykSetPaymentMeta_(metaSheet, orderId, {
+          orderSyncStatus: 'saved',
+          lastError: ''
+        });
       } catch (error) {
         syncError = error;
-        paymentSheet.getRange(
-          paymentRowNumber, YK_PAYMENT_COLUMN_.orderSyncStatus + 1
-        ).setValue('error: ' + String(error.message || error).slice(0, 400));
+        var syncErrorMessage = String(error.message || error).slice(0, 400);
+        ykSetPaymentMeta_(metaSheet, orderId, {
+          orderSyncStatus: 'error: ' + syncErrorMessage,
+          lastError: syncErrorMessage
+        });
         console.error('Unable to mirror successful YooKassa payment:', error);
       }
     }
@@ -732,28 +874,31 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
     var latestRow = paymentSheet.getRange(
       paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
     ).getValues()[0];
-    var latestSyncStatus = String(
-      latestRow[YK_PAYMENT_COLUMN_.orderSyncStatus] || ''
-    );
+    var latestMeta = ykGetPaymentMeta_(metaSheet, orderId);
 
-    if (latestSyncStatus === 'saved') {
+    if (latestMeta.orderSyncStatus === 'saved') {
       ykSendSellerOrderNotifications_(
         paymentSheet, paymentRowNumber, latestRow, orderItems,
-        paidAt || latestRow[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+        paidAtValue, latestMeta
       );
     }
 
     ykSendPaymentReceiptEmail_(
       paymentSheet, paymentRowNumber, latestRow, orderItems,
-      paidAt || latestRow[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+      paidAtValue
     );
 
     if (syncError) throw syncError;
   } catch (error) {
     try {
-      paymentSheet.getRange(
-        paymentRowNumber, YK_PAYMENT_COLUMN_.orderSyncStatus + 1
-      ).setValue('error: ' + String(error.message || error).slice(0, 400));
+      var failedRow = paymentSheet.getRange(
+        paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+      ).getValues()[0];
+      var failedOrderId = String(failedRow[YK_PAYMENT_COLUMN_.orderId] || '');
+      ykSetPaymentMeta_(ykGetPaymentMetaSheet_(config), failedOrderId, {
+        orderSyncStatus: 'error: ' + String(error.message || error).slice(0, 400),
+        lastError: String(error.message || error).slice(0, 400)
+      });
     } catch (writeError) {
       console.error('Unable to record YooKassa order sync error:', writeError);
     }
@@ -770,7 +915,7 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
  * channel does not resend a notification already accepted by the other.
  */
 function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
-                                         paymentRow, items, paidAt) {
+                                         paymentRow, items, paidAt, paymentMeta) {
   var order = {
     orderId: String(paymentRow[YK_PAYMENT_COLUMN_.orderId] || ''),
     createdAt: paymentRow[YK_PAYMENT_COLUMN_.createdAt] || new Date(),
@@ -792,10 +937,9 @@ function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
     comment: String(paymentRow[YK_PAYMENT_COLUMN_.customerComment] || ''),
     status: 'Оплачен',
     paymentMethod: 'ЮKassa',
-    paymentStatus: (
-      paymentRow[YK_PAYMENT_COLUMN_.testMode] === true ||
-      String(paymentRow[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true'
-    ) ? 'Успешно (тест)' : 'Успешно'
+    paymentStatus: paymentMeta && paymentMeta.testMode
+      ? 'Успешно (тест)'
+      : 'Успешно'
   };
 
   var channels = [
@@ -830,19 +974,19 @@ function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
 
     paymentSheet.getRange(
       paymentRowNumber, channel.column + 1
-    ).setValue('sending:' + new Date().toISOString());
+    ).setValue('Отправка: ' + new Date().toISOString());
     SpreadsheetApp.flush();
 
     try {
       channel.sender();
       paymentSheet.getRange(
         paymentRowNumber, channel.column + 1
-      ).setValue('sent');
+      ).setValue('Отправлено');
     } catch (error) {
       var message = String(error && (error.message || error) || 'Unknown notification error');
       paymentSheet.getRange(
         paymentRowNumber, channel.column + 1
-      ).setValue('error: ' + message.slice(0, 400));
+      ).setValue('Ошибка: ' + message.slice(0, 400));
       console.error(
         'YooKassa seller ' + channel.name + ' notification failed:',
         error
@@ -858,11 +1002,23 @@ function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
  */
 function ykShouldRetryReceiptEmail_(status) {
   var value = String(status || '').trim();
-  if (value === 'sent' || value.indexOf('skipped:') === 0) return false;
+  if (value === 'sent' || value === 'Отправлено' ||
+      value.indexOf('skipped:') === 0 || value.indexOf('Пропущено:') === 0) {
+    return false;
+  }
+
+  var timestamp = '';
   if (value.indexOf('sending:') === 0) {
-    var startedAt = new Date(value.substring('sending:'.length)).getTime();
+    timestamp = value.substring('sending:'.length);
+  } else if (value.indexOf('Отправка:') === 0) {
+    timestamp = value.substring('Отправка:'.length).trim();
+  }
+
+  if (timestamp) {
+    var startedAt = new Date(timestamp).getTime();
     return !Number.isFinite(startedAt) || Date.now() - startedAt > 15 * 60 * 1000;
   }
+
   return true;
 }
 
@@ -1029,11 +1185,22 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
   var headers = oldHeaders.map(function(header) {
     return YK_PAYMENT_ENGLISH_TO_PREVIOUS_[header] || header;
   });
+  var metaSheet = ykGetPaymentMetaSheet_(config);
 
   var knownHeaders = {};
   YK_PAYMENT_PREVIOUS_HEADERS_.concat(YK_PAYMENT_HEADERS_).concat([
-    'Состав заказа', 'Состав корзины (ID × количество)', 'Ручной статус',
-    'Статус ЮKassa (служебный)', 'Email клиента', 'Статус письма об оплате'
+    'Состав заказа',
+    'Состав корзины (ID × количество)',
+    'Дата оплаты',
+    'Тестовый режим',
+    'Последняя ошибка',
+    'Статус переноса в «Заявка»',
+    'Ручной статус',
+    'Статус ЮKassa (служебный)',
+    'Email клиента',
+    'Статус письма об оплате',
+    'Статус уведомления Telegram',
+    'Статус уведомления Email'
   ]).forEach(function(header) { knownHeaders[header] = true; });
 
   for (var column = 0; column < headers.length; column += 1) {
@@ -1057,14 +1224,15 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
   headers.forEach(function(header, index) {
     if (header) indexes[header] = index;
   });
-  function read(record, header) {
-    var index = indexes[header];
+  function read(record, field) {
+    var index = indexes[field];
     return index === undefined ? '' : record[index];
   }
 
   var rows = lastRow > 1
     ? sheet.getRange(2, 1, lastRow - 1, lastColumn).getValues()
     : [];
+  var metaEntries = [];
 
   var migratedRows = rows.map(function(record) {
     if (record.every(function(value) { return value === '' || value === null; })) {
@@ -1074,6 +1242,7 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
     var compositionText = String(read(record, 'Состав заказа') || '').trim();
     var compositionJson = read(record, 'Состав заказа (JSON)');
     var orderItems = [];
+
     if (compositionText) {
       orderItems = compositionText.charAt(0) === '['
         ? ykParseLegacyOrderItemsJson_(compositionText)
@@ -1103,8 +1272,8 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
       .trim()
       .toLowerCase();
 
-    // Older rows may contain a manually overridden display label. Never treat
-    // localized labels as proof of payment when the provider status is absent.
+    // A legacy localized status could have been manually overridden.
+    // Without a provider status it is not proof of payment.
     if (!providerStatus) {
       var legacyDisplayLabels = ['оплачен', 'ошибка оплаты', 'не оплачен'];
       providerStatus = legacyDisplayLabels.indexOf(displayStatus) !== -1
@@ -1112,10 +1281,30 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
         : displayStatus || 'pending';
     }
 
+    var orderId = String(read(record, 'ID заказа') || '').trim();
+    var paidAt = read(record, 'Дата оплаты');
+    var testModeValue = read(record, 'Тестовый режим');
+    var testMode = testModeValue === '' || testModeValue === null
+      ? true
+      : testModeValue === true || String(testModeValue).toLowerCase() === 'true';
+    var lastError = String(read(record, 'Последняя ошибка') || '');
+    var orderSyncStatus = String(read(record, 'Статус переноса в «Заявка»') || '');
     var email = String(read(record, 'Email клиента') || '').trim();
     var receiptStatus = String(read(record, 'Статус письма об оплате') || '').trim();
+
     if (!email && !receiptStatus && providerStatus === 'succeeded') {
       receiptStatus = 'skipped: legacy payment has no buyer email';
+    }
+
+    if (orderId) {
+      metaEntries.push({
+        orderId: orderId,
+        paidAt: paidAt,
+        testMode: testMode,
+        cartItems: ykBuildCartText_(cart),
+        lastError: lastError,
+        orderSyncStatus: orderSyncStatus
+      });
     }
 
     var row = new Array(YK_PAYMENT_HEADERS_.length).fill('');
@@ -1125,49 +1314,52 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
       : '';
     row[YK_PAYMENT_COLUMN_.amount] = read(record, 'Сумма');
     row[YK_PAYMENT_COLUMN_.currency] = read(record, 'Валюта');
+    row[YK_PAYMENT_COLUMN_.status] = '';
     row[YK_PAYMENT_COLUMN_.customerName] = read(record, 'Имя клиента');
     row[YK_PAYMENT_COLUMN_.customerPhone] = read(record, 'Телефон клиента');
     row[YK_PAYMENT_COLUMN_.customerAddress] = read(record, 'Адрес клиента');
     row[YK_PAYMENT_COLUMN_.customerComment] = read(record, 'Комментарий клиента');
     row[YK_PAYMENT_COLUMN_.customerEmail] = email;
-    row[YK_PAYMENT_COLUMN_.providerStatus] = providerStatus;
-    row[YK_PAYMENT_COLUMN_.orderId] = read(record, 'ID заказа');
+    row[YK_PAYMENT_COLUMN_.orderId] = orderId;
     row[YK_PAYMENT_COLUMN_.requestId] = read(record, 'ID запроса клиента');
     row[YK_PAYMENT_COLUMN_.idempotenceKey] = read(record, 'Ключ защиты от повторов');
     row[YK_PAYMENT_COLUMN_.paymentId] = read(record, 'ID платежа');
     row[YK_PAYMENT_COLUMN_.confirmationUrl] = read(record, 'Ссылка на оплату');
-    row[YK_PAYMENT_COLUMN_.paidAt] = read(record, 'Дата оплаты');
-    row[YK_PAYMENT_COLUMN_.testMode] = read(record, 'Тестовый режим');
-    row[YK_PAYMENT_COLUMN_.cartItems] = ykBuildCartText_(cart);
     row[YK_PAYMENT_COLUMN_.statusToken] = read(record, 'Токен проверки статуса');
-    row[YK_PAYMENT_COLUMN_.lastError] = read(record, 'Последняя ошибка');
-
-    var previousOrderSyncStatus = String(
-      read(record, 'Статус переноса в «Заявка»') || ''
-    );
-    row[YK_PAYMENT_COLUMN_.orderSyncStatus] = previousOrderSyncStatus;
+    row[YK_PAYMENT_COLUMN_.providerStatus] = providerStatus;
     row[YK_PAYMENT_COLUMN_.receiptEmailStatus] = receiptStatus;
-    row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] = String(
-      read(record, 'Статус уведомления Telegram') || ''
+    row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] = ykLocalizeNotificationStatus_(
+      read(record, 'Статус уведомления Telegram')
     );
-    row[YK_PAYMENT_COLUMN_.sellerEmailStatus] = String(
-      read(record, 'Статус уведомления Email') || ''
+    row[YK_PAYMENT_COLUMN_.sellerEmailStatus] = ykLocalizeNotificationStatus_(
+      read(record, 'Статус уведомления Email')
     );
 
-    // Do not broadcast old, already-synced payments to the owner when the
-    // 24-column register is upgraded to the new webhook notification schema.
-    if (providerStatus === 'succeeded' && previousOrderSyncStatus === 'saved') {
+    // Do not resend owner notifications for payments already synced before
+    // notification tracking was introduced.
+    if (providerStatus === 'succeeded' && orderSyncStatus === 'saved') {
       if (!row[YK_PAYMENT_COLUMN_.sellerTelegramStatus]) {
         row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] =
-          'skipped: existing payment before seller webhook notifications';
+          'Пропущено: платёж обработан до включения уведомлений';
       }
       if (!row[YK_PAYMENT_COLUMN_.sellerEmailStatus]) {
         row[YK_PAYMENT_COLUMN_.sellerEmailStatus] =
-          'skipped: existing payment before seller webhook notifications';
+          'Пропущено: платёж обработан до включения уведомлений';
       }
     }
 
     return row;
+  });
+
+  // Preserve all technical fields before removing them from the visible sheet.
+  metaEntries.forEach(function(entry) {
+    ykSetPaymentMeta_(metaSheet, entry.orderId, {
+      paidAt: entry.paidAt,
+      testMode: entry.testMode,
+      cartItems: entry.cartItems,
+      lastError: entry.lastError,
+      orderSyncStatus: entry.orderSyncStatus
+    });
   });
 
   var output = [YK_PAYMENT_HEADERS_].concat(migratedRows);
@@ -1178,8 +1370,7 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
     );
   }
 
-  // Remove the old manual-status dropdown and its header note before columns
-  // are repurposed by the new schema (the old column K becomes "ID заказа").
+  // Clear legacy dropdowns and notes before old technical columns are removed.
   sheet.getRange(
     1,
     1,
@@ -1189,16 +1380,18 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
 
   sheet.getRange(1, 1, output.length, YK_PAYMENT_HEADERS_.length).setValues(output);
 
-  // The removed legacy column is now outside the canonical schema.
-  if (lastColumn > YK_PAYMENT_HEADERS_.length) {
+  // The visible register now contains only its 20 public/business columns.
+  var maxColumns = sheet.getMaxColumns();
+  if (maxColumns > YK_PAYMENT_HEADERS_.length) {
     sheet.deleteColumns(
       YK_PAYMENT_HEADERS_.length + 1,
-      lastColumn - YK_PAYMENT_HEADERS_.length
+      maxColumns - YK_PAYMENT_HEADERS_.length
     );
   }
 
   ykFormatPaymentsSheet_(sheet);
 }
+
 /**
  * Builds a locale-aware formula from the verified YooKassa status only.
  * Manual overrides are not supported.
@@ -1209,11 +1402,11 @@ function ykBuildPaymentStatusFormula_(sheet) {
     ? ';'
     : ',';
 
-  return '=IF(RC[17]=""' + separator +
+  return '=IF(RC[12]=""' + separator +
     '""' + separator +
-    'IF(RC[17]="succeeded"' + separator +
+    'IF(RC[12]="succeeded"' + separator +
       '"оплачен"' + separator +
-      'IF(RC[17]="creation_failed"' + separator +
+      'IF(RC[12]="creation_failed"' + separator +
         '"ошибка оплаты"' + separator +
         '"не оплачен")))';
 }
@@ -1232,6 +1425,8 @@ function ykFormatPaymentsSheet_(sheet) {
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.customerEmail + 1, 230);
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.providerStatus + 1, 190);
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.receiptEmailStatus + 1, 240);
+  sheet.setColumnWidth(YK_PAYMENT_COLUMN_.sellerTelegramStatus + 1, 250);
+  sheet.setColumnWidth(YK_PAYMENT_COLUMN_.sellerEmailStatus + 1, 250);
 
   sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
     .setWrap(true)
@@ -1254,8 +1449,6 @@ function ykFormatPaymentsSheet_(sheet) {
     .setNumberFormat('dd.MM.yyyy HH:mm:ss');
   sheet.getRange(2, YK_PAYMENT_COLUMN_.amount + 1, lastRow - 1, 1)
     .setNumberFormat('#,##0.00');
-  sheet.getRange(2, YK_PAYMENT_COLUMN_.paidAt + 1, lastRow - 1, 1)
-    .setNumberFormat('dd.MM.yyyy HH:mm:ss');
   sheet.getRange(2, YK_PAYMENT_COLUMN_.orderComposition + 1, lastRow - 1, 1)
     .setWrap(true);
 
@@ -1349,14 +1542,17 @@ function ykMigratePaymentRegisterAndProtectStatus() {
   var config = ykGetConfig_();
   var sheet = ykGetPaymentsSheet_(config);
   ykFormatPaymentsSheet_(sheet);
-  Logger.log('Лист «Оплачен онлайн» обновлён: ручной статус удалён, системные статусы защищены.');
+  Logger.log(
+    'Лист «Оплачен онлайн» обновлён: служебные поля перенесены в скрытый лист, ' +
+    'столбцы удалены, статусы уведомлений локализованы, системные статусы защищены.'
+  );
 }
 
 /**
  * Creates or updates exactly one row in the regular Orders sheet.
  * Existing columns and the hidden request-id column are preserved.
  */
-function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
+function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt, paymentMeta) {
   if (typeof CONFIG === 'undefined' || !CONFIG.ORDER_HEADERS ||
       typeof safeSheetText_ !== 'function' || typeof formatRubles_ !== 'function') {
     throw new Error('Не загружены функции основного модуля заказов.');
@@ -1425,7 +1621,7 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
   var paymentId = String(paymentRow[YK_PAYMENT_COLUMN_.paymentId] || '').trim();
   var amount = Number(paymentRow[YK_PAYMENT_COLUMN_.amount]);
   var currency = String(paymentRow[YK_PAYMENT_COLUMN_.currency] || '').trim();
-  var isTestPayment = paymentRow[YK_PAYMENT_COLUMN_.testMode] === true || String(paymentRow[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true';
+  var isTestPayment = Boolean(paymentMeta && paymentMeta.testMode);
 
   if (!orderId || !requestId || !paymentId || !Number.isFinite(amount) || amount <= 0) {
     throw new Error('В платёжной записи не хватает обязательных данных заказа.');
@@ -1741,12 +1937,14 @@ function ykGetPaymentsSheet_(config) {
   if (!sheet) {
     sheet = spreadsheet.insertSheet(config.paymentsSheetName);
     sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length).setValues([YK_PAYMENT_HEADERS_]);
+    ykGetPaymentMetaSheet_(config);
     ykFormatPaymentsSheet_(sheet);
     return sheet;
   }
 
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length).setValues([YK_PAYMENT_HEADERS_]);
+    ykGetPaymentMetaSheet_(config);
     ykFormatPaymentsSheet_(sheet);
     return sheet;
   }
@@ -1764,6 +1962,7 @@ function ykGetPaymentsSheet_(config) {
   });
 
   if (alreadyCurrent) {
+    ykGetPaymentMetaSheet_(config);
     ykFormatPaymentsSheet_(sheet);
     return sheet;
   }
@@ -1771,7 +1970,7 @@ function ykGetPaymentsSheet_(config) {
   var required = [
     'ID заказа', 'Дата создания', 'ID запроса клиента',
     'Ключ защиты от повторов', 'ID платежа', 'Сумма', 'Валюта',
-    'Статус платежа', 'Дата оплаты', 'Тестовый режим', 'Имя клиента',
+    'Статус платежа', 'Имя клиента',
     'Телефон клиента', 'Адрес клиента', 'Комментарий клиента'
   ];
   var available = {};
@@ -1789,21 +1988,35 @@ function ykGetPaymentsSheet_(config) {
   ykMigratePaymentSheet_(sheet, oldHeaders, config);
   return sheet;
 }
-function ykFindPaymentByRequestId_(sheet,requestId){
-  var values=sheet.getDataRange().getValues();
-  for(var i=1;i<values.length;i+=1){
-    var row=values[i];
-    if(String(row[YK_PAYMENT_COLUMN_.requestId])!==requestId)continue;
+function ykFindPaymentByRequestId_(sheet, requestId, metaSheet) {
+  var values = sheet.getDataRange().getValues();
+  for (var i = 1; i < values.length; i += 1) {
+    var row = values[i];
+    if (String(row[YK_PAYMENT_COLUMN_.requestId]) !== requestId) continue;
+
+    var orderId = String(row[YK_PAYMENT_COLUMN_.orderId] || '');
+    var meta = ykGetPaymentMeta_(metaSheet, orderId);
+
     return {
-      row:i+1,orderId:String(row[YK_PAYMENT_COLUMN_.orderId]),
-      idempotenceKey:String(row[YK_PAYMENT_COLUMN_.idempotenceKey]),
-      paymentId:String(row[YK_PAYMENT_COLUMN_.paymentId]),amount:String(row[YK_PAYMENT_COLUMN_.amount]),
-      currency:String(row[YK_PAYMENT_COLUMN_.currency]),providerStatus:String(row[YK_PAYMENT_COLUMN_.providerStatus]),
-      confirmationUrl:String(row[YK_PAYMENT_COLUMN_.confirmationUrl]),cartItems:String(row[YK_PAYMENT_COLUMN_.cartItems]||''),
-      statusToken:String(row[YK_PAYMENT_COLUMN_.statusToken]),customerName:String(row[YK_PAYMENT_COLUMN_.customerName]),
-      customerPhone:String(row[YK_PAYMENT_COLUMN_.customerPhone]),customerAddress:String(row[YK_PAYMENT_COLUMN_.customerAddress]),
-      customerComment:String(row[YK_PAYMENT_COLUMN_.customerComment]),customerEmail:String(row[YK_PAYMENT_COLUMN_.customerEmail]||''),orderComposition:String(row[YK_PAYMENT_COLUMN_.orderComposition]||''),
-      orderSyncStatus:String(row[YK_PAYMENT_COLUMN_.orderSyncStatus]||'')
+      row: i + 1,
+      orderId: orderId,
+      idempotenceKey: String(row[YK_PAYMENT_COLUMN_.idempotenceKey]),
+      paymentId: String(row[YK_PAYMENT_COLUMN_.paymentId]),
+      amount: String(row[YK_PAYMENT_COLUMN_.amount]),
+      currency: String(row[YK_PAYMENT_COLUMN_.currency]),
+      providerStatus: String(row[YK_PAYMENT_COLUMN_.providerStatus]),
+      confirmationUrl: String(row[YK_PAYMENT_COLUMN_.confirmationUrl]),
+      cartItems: meta.cartItems,
+      testMode: meta.testMode,
+      paidAt: meta.paidAt,
+      statusToken: String(row[YK_PAYMENT_COLUMN_.statusToken]),
+      customerName: String(row[YK_PAYMENT_COLUMN_.customerName]),
+      customerPhone: String(row[YK_PAYMENT_COLUMN_.customerPhone]),
+      customerAddress: String(row[YK_PAYMENT_COLUMN_.customerAddress]),
+      customerComment: String(row[YK_PAYMENT_COLUMN_.customerComment]),
+      customerEmail: String(row[YK_PAYMENT_COLUMN_.customerEmail] || ''),
+      orderComposition: String(row[YK_PAYMENT_COLUMN_.orderComposition] || ''),
+      orderSyncStatus: meta.orderSyncStatus
     };
   }
   return null;
