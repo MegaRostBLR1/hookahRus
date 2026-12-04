@@ -14,14 +14,15 @@ var YK_PAYMENT_HEADERS_ = [
   "Ручной статус","ID заказа","ID запроса клиента","Ключ защиты от повторов","ID платежа",
   "Ссылка на оплату","Дата оплаты","Тестовый режим","Состав корзины (ID × количество)",
   "Токен проверки статуса","Последняя ошибка","Статус переноса в «Заявка»",
-  "Статус ЮKassa (служебный)","Статус письма об оплате"
+  "Статус ЮKassa (служебный)","Статус письма об оплате",
+  "Статус уведомления Telegram","Статус уведомления Email"
 ];
 var YK_PAYMENT_COLUMN_ = {
   createdAt:0,orderComposition:1,amount:2,currency:3,status:4,customerName:5,
   customerPhone:6,customerAddress:7,customerComment:8,customerEmail:9,manualStatus:10,
   orderId:11,requestId:12,idempotenceKey:13,paymentId:14,confirmationUrl:15,
   paidAt:16,testMode:17,cartItems:18,statusToken:19,lastError:20,orderSyncStatus:21,
-  providerStatus:22,receiptEmailStatus:23
+  providerStatus:22,receiptEmailStatus:23,sellerTelegramStatus:24,sellerEmailStatus:25
 };
 
 var YK_PAYMENT_PREVIOUS_HEADERS_ = [
@@ -62,7 +63,24 @@ function ykRoutePost_(e) {
     return null;
   }
 
-  if (!body || body.action !== 'create_yookassa_payment') return null;
+  if (!body) return null;
+
+  if (body.action === 'yookassa_webhook') {
+    try {
+      return ykJsonOutput_({
+        success: true,
+        webhook: ykProcessWebhook_(body)
+      });
+    } catch (error) {
+      console.error('YooKassa webhook processing failed:', error);
+      return ykJsonOutput_({
+        success: false,
+        error: 'Webhook processing failed.'
+      });
+    }
+  }
+
+  if (body.action !== 'create_yookassa_payment') return null;
 
   try {
     return ykJsonOutput_({
@@ -79,6 +97,194 @@ function ykRoutePost_(e) {
     });
   }
 }
+
+/**
+ * Processes a notification forwarded by the Cloudflare Worker.
+ * The notification body itself is not trusted: the payment is reloaded
+ * from the authenticated YooKassa API before any local state is changed.
+ */
+function ykProcessWebhook_(request) {
+  var properties = PropertiesService.getScriptProperties();
+  var expectedToken = String(properties.getProperty('YK_WEBHOOK_SECRET') || '');
+  var providedToken = String(request.webhook_token || '');
+
+  if (!expectedToken || !ykConstantTimeEquals_(providedToken, expectedToken)) {
+    throw new Error('Webhook authorization failed.');
+  }
+
+  var event = String(request.event || '').trim();
+  var paymentId = String(request.payment_id || '').trim();
+  var supportedEvents = [
+    'payment.succeeded',
+    'payment.canceled',
+    'payment.waiting_for_capture'
+  ];
+
+  if (supportedEvents.indexOf(event) === -1) {
+    throw new Error('Unsupported YooKassa webhook event.');
+  }
+
+  if (!/^[A-Za-z0-9-]{20,80}$/.test(paymentId)) {
+    throw new Error('Invalid YooKassa payment ID.');
+  }
+
+  var config = ykGetConfig_();
+  var sheet = ykGetPaymentsSheet_(config);
+  var paymentRowNumber = ykFindPaymentRowByPaymentId_(sheet, paymentId);
+
+  if (!paymentRowNumber) {
+    throw new Error('Webhook payment does not match a local order.');
+  }
+
+  var row = sheet.getRange(
+    paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+  ).getValues()[0];
+
+  var expectedOrderId = String(row[YK_PAYMENT_COLUMN_.orderId] || '');
+  var expectedRequestId = String(row[YK_PAYMENT_COLUMN_.requestId] || '');
+  var expectedAmount = Number(row[YK_PAYMENT_COLUMN_.amount]);
+  var expectedCurrency = String(row[YK_PAYMENT_COLUMN_.currency] || '');
+  var rowIsTestPayment = row[YK_PAYMENT_COLUMN_.testMode] === true ||
+    String(row[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true';
+
+  if (!expectedOrderId || !expectedRequestId || !rowIsTestPayment) {
+    throw new Error('Local payment record is incomplete or is not a test payment.');
+  }
+
+  // Never trust the event payload's status, amount, metadata or paid flag.
+  var payment = ykApiRequest_(
+    'get', '/payments/' + encodeURIComponent(paymentId), null, null, config
+  );
+
+  var actualAmount = payment.amount ? Number(payment.amount.value) : NaN;
+  var amountMatches = Number.isFinite(actualAmount) &&
+    actualAmount.toFixed(2) === expectedAmount.toFixed(2) &&
+    payment.amount.currency === expectedCurrency;
+
+  if (String(payment.id || '') !== paymentId ||
+      !payment.metadata ||
+      String(payment.metadata.order_id || '') !== expectedOrderId ||
+      String(payment.metadata.request_id || '') !== expectedRequestId ||
+      !amountMatches ||
+      payment.test !== true) {
+    throw new Error('Authenticated YooKassa payment does not match the stored order.');
+  }
+
+  var providerStatus = String(payment.status || '');
+  var paidAt = payment.captured_at ? new Date(payment.captured_at) : new Date();
+
+  if (providerStatus === 'succeeded') {
+    if (payment.paid !== true) {
+      throw new Error('YooKassa reports succeeded without paid=true.');
+    }
+
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
+    ).setValue('succeeded');
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.paidAt + 1
+    ).setValue(paidAt);
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
+    ).clearContent();
+    ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
+
+    // This function is idempotent: the order row is keyed by order/request ID,
+    // and the email marker prevents duplicate confirmations on retried events.
+    ykSyncSuccessfulPaymentToOrders_(
+      config, sheet, paymentRowNumber, paidAt
+    );
+
+    return {
+      event: event,
+      payment_id: paymentId,
+      status: 'succeeded',
+      processed: true
+    };
+  }
+
+  if (providerStatus === 'canceled') {
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
+    ).setValue('canceled');
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.paidAt + 1
+    ).clearContent();
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
+    ).clearContent();
+    ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
+
+    return {
+      event: event,
+      payment_id: paymentId,
+      status: 'canceled',
+      processed: true
+    };
+  }
+
+  if (providerStatus === 'pending' || providerStatus === 'waiting_for_capture') {
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
+    ).setValue(providerStatus);
+    ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
+
+    // If YooKassa notified us about a terminal event but its authenticated
+    // API still returns a non-terminal state, ask YooKassa to retry delivery.
+    if (event === 'payment.succeeded' || event === 'payment.canceled') {
+      throw new Error('Webhook event and current YooKassa payment state are not synchronized yet.');
+    }
+
+    return {
+      event: event,
+      payment_id: paymentId,
+      status: providerStatus,
+      processed: true
+    };
+  }
+
+  throw new Error('Unexpected YooKassa payment status: ' + providerStatus);
+}
+
+
+/**
+ * Finds a payment row by the provider-generated payment ID.
+ */
+function ykFindPaymentRowByPaymentId_(sheet, paymentId) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+
+  var match = sheet.getRange(
+    2,
+    YK_PAYMENT_COLUMN_.paymentId + 1,
+    lastRow - 1,
+    1
+  )
+    .createTextFinder(paymentId)
+    .matchCase(true)
+    .matchEntireCell(true)
+    .findNext();
+
+  return match ? match.getRow() : 0;
+}
+
+
+/**
+ * Compares the Worker-to-Apps-Script shared secret without an early
+ * character-by-character exit.
+ */
+function ykConstantTimeEquals_(provided, expected) {
+  var left = String(provided || '');
+  var right = String(expected || '');
+  if (!left || !right || left.length !== right.length) return false;
+
+  var difference = 0;
+  for (var i = 0; i < left.length; i += 1) {
+    difference |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  }
+  return difference === 0;
+}
+
 
 function ykRouteGet_(e) {
   var params = e && e.parameter ? e.parameter : {};
@@ -299,9 +505,8 @@ function ykBuildReturnUrl_(baseUrl, orderId, statusToken) {
 }
 
 /**
- * Apps Script ContentService serves responses through a Google redirect URL.
- * To avoid relying on redirect handling for YooKassa notifications, pending
- * payment states are reconciled by querying YooKassa from a time-driven trigger.
+ * Fallback reconciliation for payments whose webhook delivery or follow-up
+ * processing was temporarily unavailable. The webhook remains the primary path.
  */
 function ykReconcilePendingPayments_() {
   var config = ykGetConfig_();
@@ -315,17 +520,22 @@ function ykReconcilePendingPayments_() {
     var status = String(values[i][YK_PAYMENT_COLUMN_.providerStatus] || '');
     var syncStatus = String(values[i][YK_PAYMENT_COLUMN_.orderSyncStatus] || '');
     var receiptStatus = String(values[i][YK_PAYMENT_COLUMN_.receiptEmailStatus] || '');
+    var telegramStatus = String(values[i][YK_PAYMENT_COLUMN_.sellerTelegramStatus] || '');
+    var sellerEmailStatus = String(values[i][YK_PAYMENT_COLUMN_.sellerEmailStatus] || '');
     var needsOrderSync = status === 'succeeded' && syncStatus !== 'saved';
     var needsReceipt = status === 'succeeded' && ykShouldRetryReceiptEmail_(receiptStatus);
+    var needsSellerTelegram = status === 'succeeded' && ykShouldRetryReceiptEmail_(telegramStatus);
+    var needsSellerEmail = status === 'succeeded' && ykShouldRetryReceiptEmail_(sellerEmailStatus);
     var needsStatusRefresh = status === 'pending' || status === 'waiting_for_capture';
 
-    if (!paymentId || (!needsOrderSync && !needsReceipt && !needsStatusRefresh)) {
+    if (!paymentId || (!needsOrderSync && !needsReceipt &&
+        !needsSellerTelegram && !needsSellerEmail && !needsStatusRefresh)) {
       continue;
     }
 
     checked += 1;
     try {
-      if (needsOrderSync || needsReceipt) {
+      if (needsOrderSync || needsReceipt || needsSellerTelegram || needsSellerEmail) {
         ykSyncSuccessfulPaymentToOrders_(
           config, sheet, i + 1, values[i][YK_PAYMENT_COLUMN_.paidAt] || new Date()
         );
@@ -386,6 +596,12 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
                (String(row[YK_PAYMENT_COLUMN_.orderSyncStatus] || '') !== 'saved' ||
                 ykShouldRetryReceiptEmail_(
                   String(row[YK_PAYMENT_COLUMN_.receiptEmailStatus] || '')
+                ) ||
+                ykShouldRetryReceiptEmail_(
+                  String(row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] || '')
+                ) ||
+                ykShouldRetryReceiptEmail_(
+                  String(row[YK_PAYMENT_COLUMN_.sellerEmailStatus] || '')
                 ))) {
       try {
         ykSyncSuccessfulPaymentToOrders_(
@@ -473,8 +689,8 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
 
 /**
  * Copies a verified successful YooKassa payment into the regular Orders sheet.
- * The script lock prevents duplicate rows when the status endpoint and trigger
- * reconcile the same payment concurrently.
+ * The script lock prevents duplicate rows when the webhook, status endpoint
+ * and fallback trigger reconcile the same payment concurrently.
  */
 function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber, paidAt) {
   var lock = LockService.getScriptLock();
@@ -513,9 +729,23 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
       }
     }
 
+    var latestRow = paymentSheet.getRange(
+      paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+    ).getValues()[0];
+    var latestSyncStatus = String(
+      latestRow[YK_PAYMENT_COLUMN_.orderSyncStatus] || ''
+    );
+
+    if (latestSyncStatus === 'saved') {
+      ykSendSellerOrderNotifications_(
+        paymentSheet, paymentRowNumber, latestRow, orderItems,
+        paidAt || latestRow[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+      );
+    }
+
     ykSendPaymentReceiptEmail_(
-      paymentSheet, paymentRowNumber, row, orderItems,
-      paidAt || row[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+      paymentSheet, paymentRowNumber, latestRow, orderItems,
+      paidAt || latestRow[YK_PAYMENT_COLUMN_.paidAt] || new Date()
     );
 
     if (syncError) throw syncError;
@@ -535,7 +765,95 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
 
 
 /**
- * Returns whether a payment receipt needs to be sent or retried.
+ * Sends owner notifications for a successfully paid online order.
+ * Telegram and owner email have independent state columns so a retry of one
+ * channel does not resend a notification already accepted by the other.
+ */
+function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
+                                         paymentRow, items, paidAt) {
+  var order = {
+    orderId: String(paymentRow[YK_PAYMENT_COLUMN_.orderId] || ''),
+    createdAt: paymentRow[YK_PAYMENT_COLUMN_.createdAt] || new Date(),
+    items: items.map(function(item) {
+      return {
+        id: item.id,
+        name: item.name,
+        quantity: item.quantity,
+        total: Number(item.total)
+      };
+    }),
+    totalQuantity: items.reduce(function(total, item) {
+      return total + Number(item.quantity);
+    }, 0),
+    total: Number(paymentRow[YK_PAYMENT_COLUMN_.amount]),
+    name: String(paymentRow[YK_PAYMENT_COLUMN_.customerName] || ''),
+    phone: String(paymentRow[YK_PAYMENT_COLUMN_.customerPhone] || ''),
+    address: String(paymentRow[YK_PAYMENT_COLUMN_.customerAddress] || ''),
+    comment: String(paymentRow[YK_PAYMENT_COLUMN_.customerComment] || ''),
+    status: 'Оплачен',
+    paymentMethod: 'ЮKassa',
+    paymentStatus: (
+      paymentRow[YK_PAYMENT_COLUMN_.testMode] === true ||
+      String(paymentRow[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true'
+    ) ? 'Успешно (тест)' : 'Успешно'
+  };
+
+  var channels = [
+    {
+      name: 'Telegram',
+      column: YK_PAYMENT_COLUMN_.sellerTelegramStatus,
+      sender: function() {
+        if (typeof sendTelegramNotification !== 'function') {
+          throw new Error('Не найдена функция Telegram-уведомлений.');
+        }
+        sendTelegramNotification(order);
+      }
+    },
+    {
+      name: 'Email',
+      column: YK_PAYMENT_COLUMN_.sellerEmailStatus,
+      sender: function() {
+        if (typeof sendEmailNotification !== 'function') {
+          throw new Error('Не найдена функция email-уведомлений.');
+        }
+        sendEmailNotification(order);
+      }
+    }
+  ];
+
+  channels.forEach(function(channel) {
+    var currentStatus = String(
+      paymentSheet.getRange(paymentRowNumber, channel.column + 1).getValue() || ''
+    );
+
+    if (!ykShouldRetryReceiptEmail_(currentStatus)) return;
+
+    paymentSheet.getRange(
+      paymentRowNumber, channel.column + 1
+    ).setValue('sending:' + new Date().toISOString());
+    SpreadsheetApp.flush();
+
+    try {
+      channel.sender();
+      paymentSheet.getRange(
+        paymentRowNumber, channel.column + 1
+      ).setValue('sent');
+    } catch (error) {
+      var message = String(error && (error.message || error) || 'Unknown notification error');
+      paymentSheet.getRange(
+        paymentRowNumber, channel.column + 1
+      ).setValue('error: ' + message.slice(0, 400));
+      console.error(
+        'YooKassa seller ' + channel.name + ' notification failed:',
+        error
+      );
+    }
+  });
+}
+
+
+/**
+ * Returns whether an email or owner notification needs to be sent or retried.
  * If an execution stops while sending, the marker becomes retryable after 15 min.
  */
 function ykShouldRetryReceiptEmail_(status) {
@@ -826,8 +1144,32 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
     row[YK_PAYMENT_COLUMN_.cartItems] = ykBuildCartText_(cart);
     row[YK_PAYMENT_COLUMN_.statusToken] = read(record, 'Токен проверки статуса');
     row[YK_PAYMENT_COLUMN_.lastError] = read(record, 'Последняя ошибка');
-    row[YK_PAYMENT_COLUMN_.orderSyncStatus] = read(record, 'Статус переноса в «Заявка»');
+
+    var previousOrderSyncStatus = String(
+      read(record, 'Статус переноса в «Заявка»') || ''
+    );
+    row[YK_PAYMENT_COLUMN_.orderSyncStatus] = previousOrderSyncStatus;
     row[YK_PAYMENT_COLUMN_.receiptEmailStatus] = receiptStatus;
+    row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] = String(
+      read(record, 'Статус уведомления Telegram') || ''
+    );
+    row[YK_PAYMENT_COLUMN_.sellerEmailStatus] = String(
+      read(record, 'Статус уведомления Email') || ''
+    );
+
+    // Do not broadcast old, already-synced payments to the owner when the
+    // 24-column register is upgraded to the new webhook notification schema.
+    if (providerStatus === 'succeeded' && previousOrderSyncStatus === 'saved') {
+      if (!row[YK_PAYMENT_COLUMN_.sellerTelegramStatus]) {
+        row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] =
+          'skipped: existing payment before seller webhook notifications';
+      }
+      if (!row[YK_PAYMENT_COLUMN_.sellerEmailStatus]) {
+        row[YK_PAYMENT_COLUMN_.sellerEmailStatus] =
+          'skipped: existing payment before seller webhook notifications';
+      }
+    }
+
     return row;
   });
 
