@@ -1,7 +1,7 @@
 const CONFIG = {
   // Названия листов.
   CATALOG_SHEET_NAME: 'Каталог',
-  ORDERS_SHEET_NAME: 'Заказы',
+  ORDERS_SHEET_NAME: 'Заявка',
 
   // Максимальное количество одного товара.
   MAX_QUANTITY: 99,
@@ -33,7 +33,7 @@ const CONFIG = {
     'Показывать на сайте'
   ],
 
-  // Заголовки листа "Заказы".
+  // Заголовки листа "Заявка".
   ORDER_HEADERS: [
     'Дата',
     'ID заказа',
@@ -1076,7 +1076,7 @@ function saveOrder(order, requestId) {
 
   try {
     const spreadsheet = getSpreadsheet_();
-    let sheet = spreadsheet.getSheetByName(CONFIG.ORDERS_SHEET_NAME);
+    let sheet = getOrdersSheet_(spreadsheet);
 
     if (!sheet) {
       sheet = spreadsheet.insertSheet(CONFIG.ORDERS_SHEET_NAME);
@@ -1097,7 +1097,7 @@ function saveOrder(order, requestId) {
     });
 
     if (!headersAreValid) {
-      throw new Error('Структура листа "Заказы" не соответствует ожидаемой.');
+      throw new Error('Структура листа "Заявка" не соответствует ожидаемой.');
     }
 
     const headerWidth = Math.max(
@@ -1214,13 +1214,43 @@ function getSpreadsheet_() {
 
 
 /**
+ * Returns the current order log. Renames the old "Заказы" tab in place
+ * on first use, keeping all existing rows and formatting.
+ */
+function getOrdersSheet_(spreadsheet) {
+  const currentName = CONFIG.ORDERS_SHEET_NAME;
+  const legacyName = 'Заказы';
+  const currentSheet = spreadsheet.getSheetByName(currentName);
+  const legacySheet = spreadsheet.getSheetByName(legacyName);
+
+  if (currentName === legacyName) return currentSheet;
+
+  if (currentSheet && legacySheet && legacySheet.getLastRow() > 1) {
+    throw new Error(
+      'В таблице одновременно существуют листы "Заявка" и "Заказы" с данными. ' +
+      'Объедините их вручную, чтобы не потерять историю.'
+    );
+  }
+
+  if (currentSheet) return currentSheet;
+
+  if (legacySheet) {
+    legacySheet.setName(currentName);
+    return legacySheet;
+  }
+
+  return null;
+}
+
+
+/**
  * Быстрая проверка уже сохранённого запроса до чтения каталога.
  * Нужна, чтобы повтор после потери HTTP-ответа сработал даже если
  * товар после первой заявки уже скрыли или изменили его статус.
  */
 function getSavedOrderIdByRequestId_(requestId) {
   const spreadsheet = getSpreadsheet_();
-  const sheet = spreadsheet.getSheetByName(CONFIG.ORDERS_SHEET_NAME);
+  const sheet = getOrdersSheet_(spreadsheet);
   if (!sheet || sheet.getLastRow() < 2) return '';
 
   const headerWidth = Math.max(

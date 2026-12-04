@@ -9,11 +9,49 @@
  */
 
 var YK_PAYMENT_HEADERS_ = [
-  'Order ID', 'Created At', 'Client Request ID', 'Idempotence Key',
-  'Payment ID', 'Amount', 'Currency', 'Payment Status', 'Confirmation URL',
-  'Paid At', 'Test Mode', 'Cart JSON', 'Status Token', 'Customer Name',
-  'Customer Phone', 'Customer Address', 'Customer Comment', 'Last Error',
-  'Order Items JSON', 'Order Sheet Sync Status'
+  "ID заказа",
+  "Дата создания",
+  "ID запроса клиента",
+  "Ключ защиты от повторов",
+  "ID платежа",
+  "Сумма",
+  "Валюта",
+  "Статус платежа",
+  "Ссылка на оплату",
+  "Дата оплаты",
+  "Тестовый режим",
+  "Корзина (JSON)",
+  "Токен проверки статуса",
+  "Имя клиента",
+  "Телефон клиента",
+  "Адрес клиента",
+  "Комментарий клиента",
+  "Последняя ошибка",
+  "Состав заказа (JSON)",
+  "Статус переноса в «Заявка»"
+];
+
+var YK_PAYMENT_LEGACY_HEADERS_ = [
+  "Order ID",
+  "Created At",
+  "Client Request ID",
+  "Idempotence Key",
+  "Payment ID",
+  "Amount",
+  "Currency",
+  "Payment Status",
+  "Confirmation URL",
+  "Paid At",
+  "Test Mode",
+  "Cart JSON",
+  "Status Token",
+  "Customer Name",
+  "Customer Phone",
+  "Customer Address",
+  "Customer Comment",
+  "Last Error",
+  "Order Items JSON",
+  "Order Sheet Sync Status"
 ];
 
 function ykRoutePost_(e) {
@@ -549,8 +587,12 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
     throw new Error('Не загружены функции основного модуля заказов.');
   }
 
+  if (typeof getOrdersSheet_ !== 'function') {
+    throw new Error('Не найдена функция доступа к листу "Заявка".');
+  }
+
   var spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
-  var sheet = spreadsheet.getSheetByName(CONFIG.ORDERS_SHEET_NAME);
+  var sheet = getOrdersSheet_(spreadsheet);
 
   if (!sheet) {
     sheet = spreadsheet.insertSheet(CONFIG.ORDERS_SHEET_NAME);
@@ -568,7 +610,7 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
   });
 
   if (!validBaseHeaders) {
-    throw new Error('Структура листа "Заказы" не соответствует ожидаемой.');
+    throw new Error('Структура листа "Заявка" не соответствует ожидаемой.');
   }
 
   var headerWidth = Math.max(sheet.getLastColumn(), CONFIG.ORDER_HEADERS.length);
@@ -648,7 +690,7 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
         ).trim();
 
         if (existingId && existingId !== orderId) {
-          throw new Error('ID запроса уже связан с другим заказом в листе "Заказы".');
+          throw new Error('ID запроса уже связан с другим заказом в листе "Заявка".');
         }
 
         targetRow = requestMatch.getRow();
@@ -697,6 +739,9 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
 
 function ykGetConfig_() {
   var properties = PropertiesService.getScriptProperties();
+  var configuredPaymentsSheetName = String(
+    properties.getProperty('YK_PAYMENTS_SHEET_NAME') || ''
+  ).trim();
   var config = {
     enabled: properties.getProperty('YK_PAYMENTS_ENABLED') === 'true',
     mode: properties.getProperty('YK_MODE') || '',
@@ -707,7 +752,10 @@ function ykGetConfig_() {
     spreadsheetId: properties.getProperty('YK_CATALOG_SPREADSHEET_ID') ||
       properties.getProperty('SPREADSHEET_ID') || '',
     catalogSheetName: properties.getProperty('YK_CATALOG_SHEET_NAME') || 'Каталог',
-    paymentsSheetName: properties.getProperty('YK_PAYMENTS_SHEET_NAME') || 'YK_Payments'
+    paymentsSheetName:
+      !configuredPaymentsSheetName || configuredPaymentsSheetName === 'YK_Payments'
+        ? 'Оплачен онлайн'
+        : configuredPaymentsSheetName
   };
 
   if (!config.enabled) throw ykPublicError_('Тестовая оплата пока отключена.');
@@ -895,6 +943,19 @@ function ykCalculateAmount_(cart, catalog) {
 function ykGetPaymentsSheet_(config) {
   var spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
   var sheet = spreadsheet.getSheetByName(config.paymentsSheetName);
+  var legacySheet = spreadsheet.getSheetByName('YK_Payments');
+
+  if (sheet && legacySheet && legacySheet.getLastRow() > 1) {
+    throw new Error(
+      'Одновременно существуют листы «Оплачен онлайн» и «YK_Payments» с данными. ' +
+      'Объедините их вручную, чтобы не потерять историю платежей.'
+    );
+  }
+
+  if (!sheet && legacySheet) {
+    legacySheet.setName(config.paymentsSheetName);
+    sheet = legacySheet;
+  }
 
   if (!sheet) {
     sheet = spreadsheet.insertSheet(config.paymentsSheetName);
@@ -911,34 +972,29 @@ function ykGetPaymentsSheet_(config) {
     return sheet;
   }
 
-  if (sheet.getLastRow() > 0) {
-    var legacyHeaderCount = 18;
-    var headers = sheet.getRange(1, 1, 1, legacyHeaderCount)
-      .getDisplayValues()[0]
-      .map(function(value) { return String(value).trim(); });
+  // Accept both the old English and the new Russian column headings.
+  // Existing data rows remain untouched.
+  var headers = sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
+    .getDisplayValues()[0]
+    .map(function(value) { return String(value).trim(); });
 
-    var valid = YK_PAYMENT_HEADERS_.slice(0, legacyHeaderCount).every(function(header, index) {
-      return headers[index] === header;
-    });
+  var valid = headers.every(function(header, index) {
+    if (!header && index >= 18) return true;
 
-    if (!valid) {
-      throw new Error('Структура листа "' + config.paymentsSheetName + '" не соответствует ожидаемой.');
-    }
+    return header === YK_PAYMENT_HEADERS_[index] ||
+      header === YK_PAYMENT_LEGACY_HEADERS_[index];
+  });
 
-    YK_PAYMENT_HEADERS_.slice(legacyHeaderCount).forEach(function(header, index) {
-      var column = legacyHeaderCount + index + 1;
-      var currentHeader = String(sheet.getRange(1, column).getDisplayValue() || '').trim();
-
-      if (currentHeader && currentHeader !== header) {
-        throw new Error('Неожиданный заголовок в колонке ' + column +
-          ' листа "' + config.paymentsSheetName + '".');
-      }
-
-      if (!currentHeader) {
-        sheet.getRange(1, column).setValue(header);
-      }
-    });
+  if (!valid) {
+    throw new Error(
+      'Структура листа "' + config.paymentsSheetName +
+      '" не соответствует ожидаемой. Заголовки не изменены.'
+    );
   }
+
+  sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
+    .setValues([YK_PAYMENT_HEADERS_]);
+  sheet.setFrozenRows(1);
 
   return sheet;
 }
