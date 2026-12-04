@@ -33,7 +33,7 @@ const CONFIG = {
     'Показывать на сайте'
   ],
 
-  // Заголовки листа "Заказы".
+  // Заголовки листа "Заявка".
   ORDER_HEADERS: [
     'Дата',
     'ID заказа',
@@ -1097,7 +1097,7 @@ function saveOrder(order, requestId) {
     });
 
     if (!headersAreValid) {
-      throw new Error('Структура листа "Заказы" не соответствует ожидаемой.');
+      throw new Error('Структура листа "Заявка" не соответствует ожидаемой.');
     }
 
     const headerWidth = Math.max(
