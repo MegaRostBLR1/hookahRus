@@ -9,16 +9,16 @@
  */
 
 var YK_PAYMENT_HEADERS_ = [
-  "Дата создания","Состав заказа","Сумма","Валюта","Статус платежа",
+  "Дата создания","ID заказа","Состав заказа","Сумма","Валюта","Статус платежа",
   "Имя клиента","Телефон клиента","Адрес клиента","Комментарий клиента","Email клиента",
-  "ID заказа","ID запроса клиента","Ключ защиты от повторов","ID платежа",
-  "Ссылка на оплату","Токен проверки статуса","Статус ЮKassa (служебный)",
-  "Статус письма об оплате","Статус уведомления Telegram","Статус уведомления Email"
+  "ID запроса клиента","Ключ защиты от повторов","ID платежа","Ссылка на оплату",
+  "Токен проверки статуса","Статус ЮKassa (служебный)","Статус письма об оплате",
+  "Статус уведомления Telegram","Статус уведомления Email"
 ];
 var YK_PAYMENT_COLUMN_ = {
-  createdAt:0,orderComposition:1,amount:2,currency:3,status:4,customerName:5,
-  customerPhone:6,customerAddress:7,customerComment:8,customerEmail:9,
-  orderId:10,requestId:11,idempotenceKey:12,paymentId:13,confirmationUrl:14,
+  createdAt:0,orderId:1,orderComposition:2,amount:3,currency:4,status:5,
+  customerName:6,customerPhone:7,customerAddress:8,customerComment:9,
+  customerEmail:10,requestId:11,idempotenceKey:12,paymentId:13,confirmationUrl:14,
   statusToken:15,providerStatus:16,receiptEmailStatus:17,sellerTelegramStatus:18,
   sellerEmailStatus:19
 };
@@ -1381,11 +1381,11 @@ function ykBuildPaymentStatusFormula_(sheet) {
     ? ';'
     : ',';
 
-  return '=IF(RC[12]=""' + separator +
+  return '=IF(RC[11]=""' + separator +
     '""' + separator +
-    'IF(RC[12]="succeeded"' + separator +
+    'IF(RC[11]="succeeded"' + separator +
       '"оплачен"' + separator +
-      'IF(RC[12]="creation_failed"' + separator +
+      'IF(RC[11]="creation_failed"' + separator +
         '"ошибка оплаты"' + separator +
         '"не оплачен")))';
 }
@@ -1398,7 +1398,7 @@ function ykSetPaymentStatusFormula_(sheet, rowNumber) {
 function ykFormatPaymentsSheet_(sheet) {
   sheet.setFrozenRows(1);
 
-  [155, 460, 125, 85, 145, 165, 155, 220, 260].forEach(function(width, index) {
+  [155, 250, 460, 125, 85, 145, 165, 155, 220, 260].forEach(function(width, index) {
     sheet.setColumnWidth(index + 1, width);
   });
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.customerEmail + 1, 230);
