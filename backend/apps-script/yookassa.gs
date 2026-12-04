@@ -597,6 +597,12 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
                (String(row[YK_PAYMENT_COLUMN_.orderSyncStatus] || '') !== 'saved' ||
                 ykShouldRetryReceiptEmail_(
                   String(row[YK_PAYMENT_COLUMN_.receiptEmailStatus] || '')
+                ) ||
+                ykShouldRetryReceiptEmail_(
+                  String(row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] || '')
+                ) ||
+                ykShouldRetryReceiptEmail_(
+                  String(row[YK_PAYMENT_COLUMN_.sellerEmailStatus] || '')
                 ))) {
       try {
         ykSyncSuccessfulPaymentToOrders_(
