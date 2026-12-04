@@ -1322,19 +1322,16 @@ function ykProtectPaymentSystemColumns_(sheet) {
     protection.setWarningOnly(false);
 
     if (currentUserEmail) {
+      // Google recommends adding the effective user before removing editors;
+      // otherwise inherited/group-based access can make removeEditors fail.
+      protection.addEditor(currentUserEmail);
+
       var editorsToRemove = protection.getEditors()
         .map(function(editor) { return editor.getEmail(); })
         .filter(function(email) { return email && email !== currentUserEmail; });
 
       if (editorsToRemove.length) {
         protection.removeEditors(editorsToRemove);
-      }
-
-      var remainingEditors = protection.getEditors().map(function(editor) {
-        return editor.getEmail();
-      });
-      if (remainingEditors.indexOf(currentUserEmail) === -1) {
-        protection.addEditor(currentUserEmail);
       }
     }
 
