@@ -990,6 +990,33 @@
         return;
       }
 
+      const isOnlinePayment = getCheckoutMethod() === 'payment';
+      let paymentWindow = null;
+
+      function closePaymentWindow() {
+        if (paymentWindow && !paymentWindow.closed) {
+          paymentWindow.close();
+        }
+
+        paymentWindow = null;
+      }
+
+      if (isOnlinePayment) {
+        paymentWindow = window.open('about:blank', '_blank');
+
+        if (!paymentWindow) {
+          setFormStatus(
+            'Браузер заблокировал открытие новой вкладки. Разрешите всплывающие окна для сайта и повторите попытку.',
+            'error'
+          );
+          return;
+        }
+
+        paymentWindow.opener = null;
+        paymentWindow.document.title = 'Подготовка оплаты';
+        paymentWindow.document.body.textContent = 'Подготавливаем страницу оплаты…';
+      }
+
       let turnstileToken = '';
 
       if (CONFIG.TURNSTILE_SITE_KEY) {
@@ -997,6 +1024,7 @@
           try {
             await initializeTurnstileWidget();
           } catch (error) {
+            closePaymentWindow();
             console.error('Turnstile initialization failed:', error);
             setTurnstileError('Не удалось загрузить проверку безопасности. Попробуйте обновить страницу.');
             return;
@@ -1012,12 +1040,12 @@
         }
 
         if (!turnstileToken) {
+          closePaymentWindow();
           setTurnstileError('Подтвердите проверку безопасности перед отправкой заявки.');
           return;
         }
       }
 
-      const isOnlinePayment = getCheckoutMethod() === 'payment';
       const formData = new FormData(orderForm);
       const payload = {
         website: String(formData.get('fax_number') || '').trim(),
@@ -1090,6 +1118,7 @@
           const payment = result.payment;
 
           if (payment && payment.status === 'succeeded') {
+            closePaymentWindow();
             setFormStatus('Этот тестовый платёж уже завершён.', 'success');
             return;
           }
@@ -1098,7 +1127,12 @@
             throw new Error('Не удалось получить ссылку на тестовую оплату. Обновите страницу и попробуйте снова.');
           }
 
-          window.location.assign(payment.confirmation_url);
+          if (!paymentWindow || paymentWindow.closed) {
+            throw new Error('Вкладка оплаты была закрыта. Отправьте форму ещё раз, чтобы открыть оплату.');
+          }
+
+          paymentWindow.location.replace(payment.confirmation_url);
+          paymentWindow = null;
           return;
         }
 
@@ -1111,6 +1145,8 @@
 
         window.setTimeout(closeModal, 3000);
       } catch (error) {
+        closePaymentWindow();
+
         if (error.name === 'AbortError') {
           setFormStatus('Сервис не ответил вовремя. Проверьте соединение и попробуйте ещё раз.', 'error');
         } else {
