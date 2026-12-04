@@ -1195,11 +1195,22 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
   var headers = oldHeaders.map(function(header) {
     return YK_PAYMENT_ENGLISH_TO_PREVIOUS_[header] || header;
   });
+  var metaSheet = ykGetPaymentMetaSheet_(config);
 
   var knownHeaders = {};
   YK_PAYMENT_PREVIOUS_HEADERS_.concat(YK_PAYMENT_HEADERS_).concat([
-    'Состав заказа', 'Состав корзины (ID × количество)', 'Ручной статус',
-    'Статус ЮKassa (служебный)', 'Email клиента', 'Статус письма об оплате'
+    'Состав заказа',
+    'Состав корзины (ID × количество)',
+    'Дата оплаты',
+    'Тестовый режим',
+    'Последняя ошибка',
+    'Статус переноса в «Заявка»',
+    'Ручной статус',
+    'Статус ЮKassa (служебный)',
+    'Email клиента',
+    'Статус письма об оплате',
+    'Статус уведомления Telegram',
+    'Статус уведомления Email'
   ]).forEach(function(header) { knownHeaders[header] = true; });
 
   for (var column = 0; column < headers.length; column += 1) {
@@ -1223,14 +1234,15 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
   headers.forEach(function(header, index) {
     if (header) indexes[header] = index;
   });
-  function read(record, header) {
-    var index = indexes[header];
+  function read(record, field) {
+    var index = indexes[field];
     return index === undefined ? '' : record[index];
   }
 
   var rows = lastRow > 1
     ? sheet.getRange(2, 1, lastRow - 1, lastColumn).getValues()
     : [];
+  var metaEntries = [];
 
   var migratedRows = rows.map(function(record) {
     if (record.every(function(value) { return value === '' || value === null; })) {
@@ -1240,6 +1252,7 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
     var compositionText = String(read(record, 'Состав заказа') || '').trim();
     var compositionJson = read(record, 'Состав заказа (JSON)');
     var orderItems = [];
+
     if (compositionText) {
       orderItems = compositionText.charAt(0) === '['
         ? ykParseLegacyOrderItemsJson_(compositionText)
@@ -1269,8 +1282,8 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
       .trim()
       .toLowerCase();
 
-    // Older rows may contain a manually overridden display label. Never treat
-    // localized labels as proof of payment when the provider status is absent.
+    // A legacy localized status could have been manually overridden.
+    // Without a provider status it is not proof of payment.
     if (!providerStatus) {
       var legacyDisplayLabels = ['оплачен', 'ошибка оплаты', 'не оплачен'];
       providerStatus = legacyDisplayLabels.indexOf(displayStatus) !== -1
@@ -1278,10 +1291,30 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
         : displayStatus || 'pending';
     }
 
+    var orderId = String(read(record, 'ID заказа') || '').trim();
+    var paidAt = read(record, 'Дата оплаты');
+    var testModeValue = read(record, 'Тестовый режим');
+    var testMode = testModeValue === '' || testModeValue === null
+      ? true
+      : testModeValue === true || String(testModeValue).toLowerCase() === 'true';
+    var lastError = String(read(record, 'Последняя ошибка') || '');
+    var orderSyncStatus = String(read(record, 'Статус переноса в «Заявка»') || '');
     var email = String(read(record, 'Email клиента') || '').trim();
     var receiptStatus = String(read(record, 'Статус письма об оплате') || '').trim();
+
     if (!email && !receiptStatus && providerStatus === 'succeeded') {
       receiptStatus = 'skipped: legacy payment has no buyer email';
+    }
+
+    if (orderId) {
+      metaEntries.push({
+        orderId: orderId,
+        paidAt: paidAt,
+        testMode: testMode,
+        cartItems: ykBuildCartText_(cart),
+        lastError: lastError,
+        orderSyncStatus: orderSyncStatus
+      });
     }
 
     var row = new Array(YK_PAYMENT_HEADERS_.length).fill('');
@@ -1291,49 +1324,52 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
       : '';
     row[YK_PAYMENT_COLUMN_.amount] = read(record, 'Сумма');
     row[YK_PAYMENT_COLUMN_.currency] = read(record, 'Валюта');
+    row[YK_PAYMENT_COLUMN_.status] = '';
     row[YK_PAYMENT_COLUMN_.customerName] = read(record, 'Имя клиента');
     row[YK_PAYMENT_COLUMN_.customerPhone] = read(record, 'Телефон клиента');
     row[YK_PAYMENT_COLUMN_.customerAddress] = read(record, 'Адрес клиента');
     row[YK_PAYMENT_COLUMN_.customerComment] = read(record, 'Комментарий клиента');
     row[YK_PAYMENT_COLUMN_.customerEmail] = email;
-    row[YK_PAYMENT_COLUMN_.providerStatus] = providerStatus;
-    row[YK_PAYMENT_COLUMN_.orderId] = read(record, 'ID заказа');
+    row[YK_PAYMENT_COLUMN_.orderId] = orderId;
     row[YK_PAYMENT_COLUMN_.requestId] = read(record, 'ID запроса клиента');
     row[YK_PAYMENT_COLUMN_.idempotenceKey] = read(record, 'Ключ защиты от повторов');
     row[YK_PAYMENT_COLUMN_.paymentId] = read(record, 'ID платежа');
     row[YK_PAYMENT_COLUMN_.confirmationUrl] = read(record, 'Ссылка на оплату');
-    row[YK_PAYMENT_COLUMN_.paidAt] = read(record, 'Дата оплаты');
-    row[YK_PAYMENT_COLUMN_.testMode] = read(record, 'Тестовый режим');
-    row[YK_PAYMENT_COLUMN_.cartItems] = ykBuildCartText_(cart);
     row[YK_PAYMENT_COLUMN_.statusToken] = read(record, 'Токен проверки статуса');
-    row[YK_PAYMENT_COLUMN_.lastError] = read(record, 'Последняя ошибка');
-
-    var previousOrderSyncStatus = String(
-      read(record, 'Статус переноса в «Заявка»') || ''
-    );
-    row[YK_PAYMENT_COLUMN_.orderSyncStatus] = previousOrderSyncStatus;
+    row[YK_PAYMENT_COLUMN_.providerStatus] = providerStatus;
     row[YK_PAYMENT_COLUMN_.receiptEmailStatus] = receiptStatus;
-    row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] = String(
-      read(record, 'Статус уведомления Telegram') || ''
+    row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] = ykLocalizeNotificationStatus_(
+      read(record, 'Статус уведомления Telegram')
     );
-    row[YK_PAYMENT_COLUMN_.sellerEmailStatus] = String(
-      read(record, 'Статус уведомления Email') || ''
+    row[YK_PAYMENT_COLUMN_.sellerEmailStatus] = ykLocalizeNotificationStatus_(
+      read(record, 'Статус уведомления Email')
     );
 
-    // Do not broadcast old, already-synced payments to the owner when the
-    // 24-column register is upgraded to the new webhook notification schema.
-    if (providerStatus === 'succeeded' && previousOrderSyncStatus === 'saved') {
+    // Do not resend owner notifications for payments already synced before
+    // notification tracking was introduced.
+    if (providerStatus === 'succeeded' && orderSyncStatus === 'saved') {
       if (!row[YK_PAYMENT_COLUMN_.sellerTelegramStatus]) {
         row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] =
-          'skipped: existing payment before seller webhook notifications';
+          'Пропущено: платёж обработан до включения уведомлений';
       }
       if (!row[YK_PAYMENT_COLUMN_.sellerEmailStatus]) {
         row[YK_PAYMENT_COLUMN_.sellerEmailStatus] =
-          'skipped: existing payment before seller webhook notifications';
+          'Пропущено: платёж обработан до включения уведомлений';
       }
     }
 
     return row;
+  });
+
+  // Preserve all technical fields before removing them from the visible sheet.
+  metaEntries.forEach(function(entry) {
+    ykSetPaymentMeta_(metaSheet, entry.orderId, {
+      paidAt: entry.paidAt,
+      testMode: entry.testMode,
+      cartItems: entry.cartItems,
+      lastError: entry.lastError,
+      orderSyncStatus: entry.orderSyncStatus
+    });
   });
 
   var output = [YK_PAYMENT_HEADERS_].concat(migratedRows);
@@ -1344,8 +1380,7 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
     );
   }
 
-  // Remove the old manual-status dropdown and its header note before columns
-  // are repurposed by the new schema (the old column K becomes "ID заказа").
+  // Clear legacy dropdowns and notes before old technical columns are removed.
   sheet.getRange(
     1,
     1,
@@ -1355,16 +1390,18 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
 
   sheet.getRange(1, 1, output.length, YK_PAYMENT_HEADERS_.length).setValues(output);
 
-  // The removed legacy column is now outside the canonical schema.
-  if (lastColumn > YK_PAYMENT_HEADERS_.length) {
+  // The visible register now contains only its 20 public/business columns.
+  var maxColumns = sheet.getMaxColumns();
+  if (maxColumns > YK_PAYMENT_HEADERS_.length) {
     sheet.deleteColumns(
       YK_PAYMENT_HEADERS_.length + 1,
-      lastColumn - YK_PAYMENT_HEADERS_.length
+      maxColumns - YK_PAYMENT_HEADERS_.length
     );
   }
 
   ykFormatPaymentsSheet_(sheet);
 }
+
 /**
  * Builds a locale-aware formula from the verified YooKassa status only.
  * Manual overrides are not supported.
@@ -1375,11 +1412,11 @@ function ykBuildPaymentStatusFormula_(sheet) {
     ? ';'
     : ',';
 
-  return '=IF(RC[17]=""' + separator +
+  return '=IF(RC[12]=""' + separator +
     '""' + separator +
-    'IF(RC[17]="succeeded"' + separator +
+    'IF(RC[12]="succeeded"' + separator +
       '"оплачен"' + separator +
-      'IF(RC[17]="creation_failed"' + separator +
+      'IF(RC[12]="creation_failed"' + separator +
         '"ошибка оплаты"' + separator +
         '"не оплачен")))';
 }
@@ -1420,8 +1457,6 @@ function ykFormatPaymentsSheet_(sheet) {
     .setNumberFormat('dd.MM.yyyy HH:mm:ss');
   sheet.getRange(2, YK_PAYMENT_COLUMN_.amount + 1, lastRow - 1, 1)
     .setNumberFormat('#,##0.00');
-  sheet.getRange(2, YK_PAYMENT_COLUMN_.paidAt + 1, lastRow - 1, 1)
-    .setNumberFormat('dd.MM.yyyy HH:mm:ss');
   sheet.getRange(2, YK_PAYMENT_COLUMN_.orderComposition + 1, lastRow - 1, 1)
     .setWrap(true);
 
