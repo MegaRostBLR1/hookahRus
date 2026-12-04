@@ -893,8 +893,8 @@
     openOrderModal.addEventListener('click', openModal);
     closeOrderModal.addEventListener('click', closeModal);
     checkoutMethodOptions.forEach((input) => {
-        input.addEventListener('change', updateCheckoutMethodUI);
-      });
+      input.addEventListener('change', updateCheckoutMethodUI);
+    });
     updateCheckoutMethodUI();
 
     orderModal.addEventListener('click', function(event) {
