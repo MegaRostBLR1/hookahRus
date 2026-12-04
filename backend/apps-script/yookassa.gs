@@ -1177,6 +1177,16 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
       YK_PAYMENT_HEADERS_.length - sheet.getMaxColumns()
     );
   }
+
+  // Remove the old manual-status dropdown and its header note before columns
+  // are repurposed by the new schema (the old column K becomes "ID заказа").
+  sheet.getRange(
+    1,
+    1,
+    Math.max(lastRow, 1),
+    Math.max(lastColumn, YK_PAYMENT_HEADERS_.length)
+  ).clearDataValidations().clearNote();
+
   sheet.getRange(1, 1, output.length, YK_PAYMENT_HEADERS_.length).setValues(output);
 
   // The removed legacy column is now outside the canonical schema.
