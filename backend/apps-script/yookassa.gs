@@ -867,25 +867,28 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
       paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
     ).getValues()[0];
     var orderItems = ykGetPaymentOrderItems_(row);
+    var metaSheet = ykGetPaymentMetaSheet_(config);
+    var orderId = String(row[YK_PAYMENT_COLUMN_.orderId] || '');
+    var paymentMeta = ykGetPaymentMeta_(metaSheet, orderId);
+    var paidAtValue = paidAt || paymentMeta.paidAt || new Date();
     var syncError = null;
 
-    if (String(row[YK_PAYMENT_COLUMN_.orderSyncStatus] || '') !== 'saved') {
+    if (paymentMeta.orderSyncStatus !== 'saved') {
       try {
         ykSavePaymentOrderToOrders_(
-          config, row, orderItems,
-          paidAt || row[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+          config, row, orderItems, paidAtValue, paymentMeta
         );
-        paymentSheet.getRange(
-          paymentRowNumber, YK_PAYMENT_COLUMN_.orderSyncStatus + 1
-        ).setValue('saved');
-        paymentSheet.getRange(
-          paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
-        ).clearContent();
+        ykSetPaymentMeta_(metaSheet, orderId, {
+          orderSyncStatus: 'saved',
+          lastError: ''
+        });
       } catch (error) {
         syncError = error;
-        paymentSheet.getRange(
-          paymentRowNumber, YK_PAYMENT_COLUMN_.orderSyncStatus + 1
-        ).setValue('error: ' + String(error.message || error).slice(0, 400));
+        var syncErrorMessage = String(error.message || error).slice(0, 400);
+        ykSetPaymentMeta_(metaSheet, orderId, {
+          orderSyncStatus: 'error: ' + syncErrorMessage,
+          lastError: syncErrorMessage
+        });
         console.error('Unable to mirror successful YooKassa payment:', error);
       }
     }
@@ -893,28 +896,31 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
     var latestRow = paymentSheet.getRange(
       paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
     ).getValues()[0];
-    var latestSyncStatus = String(
-      latestRow[YK_PAYMENT_COLUMN_.orderSyncStatus] || ''
-    );
+    var latestMeta = ykGetPaymentMeta_(metaSheet, orderId);
 
-    if (latestSyncStatus === 'saved') {
+    if (latestMeta.orderSyncStatus === 'saved') {
       ykSendSellerOrderNotifications_(
         paymentSheet, paymentRowNumber, latestRow, orderItems,
-        paidAt || latestRow[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+        paidAtValue, latestMeta
       );
     }
 
     ykSendPaymentReceiptEmail_(
       paymentSheet, paymentRowNumber, latestRow, orderItems,
-      paidAt || latestRow[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+      paidAtValue
     );
 
     if (syncError) throw syncError;
   } catch (error) {
     try {
-      paymentSheet.getRange(
-        paymentRowNumber, YK_PAYMENT_COLUMN_.orderSyncStatus + 1
-      ).setValue('error: ' + String(error.message || error).slice(0, 400));
+      var failedRow = paymentSheet.getRange(
+        paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+      ).getValues()[0];
+      var failedOrderId = String(failedRow[YK_PAYMENT_COLUMN_.orderId] || '');
+      ykSetPaymentMeta_(ykGetPaymentMetaSheet_(config), failedOrderId, {
+        orderSyncStatus: 'error: ' + String(error.message || error).slice(0, 400),
+        lastError: String(error.message || error).slice(0, 400)
+      });
     } catch (writeError) {
       console.error('Unable to record YooKassa order sync error:', writeError);
     }
@@ -931,7 +937,7 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
  * channel does not resend a notification already accepted by the other.
  */
 function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
-                                         paymentRow, items, paidAt) {
+                                         paymentRow, items, paidAt, paymentMeta) {
   var order = {
     orderId: String(paymentRow[YK_PAYMENT_COLUMN_.orderId] || ''),
     createdAt: paymentRow[YK_PAYMENT_COLUMN_.createdAt] || new Date(),
@@ -953,10 +959,9 @@ function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
     comment: String(paymentRow[YK_PAYMENT_COLUMN_.customerComment] || ''),
     status: 'Оплачен',
     paymentMethod: 'ЮKassa',
-    paymentStatus: (
-      paymentRow[YK_PAYMENT_COLUMN_.testMode] === true ||
-      String(paymentRow[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true'
-    ) ? 'Успешно (тест)' : 'Успешно'
+    paymentStatus: paymentMeta && paymentMeta.testMode
+      ? 'Успешно (тест)'
+      : 'Успешно'
   };
 
   var channels = [
@@ -991,19 +996,19 @@ function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
 
     paymentSheet.getRange(
       paymentRowNumber, channel.column + 1
-    ).setValue('sending:' + new Date().toISOString());
+    ).setValue('Отправка: ' + new Date().toISOString());
     SpreadsheetApp.flush();
 
     try {
       channel.sender();
       paymentSheet.getRange(
         paymentRowNumber, channel.column + 1
-      ).setValue('sent');
+      ).setValue('Отправлено');
     } catch (error) {
       var message = String(error && (error.message || error) || 'Unknown notification error');
       paymentSheet.getRange(
         paymentRowNumber, channel.column + 1
-      ).setValue('error: ' + message.slice(0, 400));
+      ).setValue('Ошибка: ' + message.slice(0, 400));
       console.error(
         'YooKassa seller ' + channel.name + ' notification failed:',
         error
