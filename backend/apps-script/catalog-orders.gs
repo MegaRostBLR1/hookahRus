@@ -513,6 +513,14 @@ function buildOrderNotificationMessage(order) {
     formatRubles_(order.total)
   );
 
+  if (order.paymentMethod) {
+    lines.push('Способ оплаты: ' + order.paymentMethod);
+  }
+
+  if (order.paymentStatus) {
+    lines.push('Статус оплаты: ' + order.paymentStatus);
+  }
+
   lines.push('');
 
   lines.push(
