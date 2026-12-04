@@ -417,6 +417,10 @@
     const orderSubmit = document.getElementById('orderSubmit');
     const orderModalTitle = document.getElementById('order-modal-title');
     const orderTestNotice = document.getElementById('orderTestNotice');
+    const checkoutMethodOptions = orderForm.querySelectorAll('input[name="checkoutMethod"]');
+    const checkoutRequestOption = orderForm.querySelector('input[name="checkoutMethod"][value="request"]');
+    const checkoutPaymentOption = orderForm.querySelector('input[name="checkoutMethod"][value="payment"]');
+    const checkoutPaymentDescription = document.getElementById('checkoutPaymentDescription');
     const isYooKassaTestMode =
       new URLSearchParams(window.location.search).get('yk_test') === '1';
 
@@ -437,6 +441,45 @@
 
     function setTurnstileError(message = '') {
       if (turnstileError) turnstileError.textContent = message;
+    }
+
+    function getCheckoutMethod() {
+      const selectedMethod = orderForm.querySelector('input[name="checkoutMethod"]:checked');
+      return isYooKassaTestMode && selectedMethod?.value === 'payment'
+        ? 'payment'
+        : 'request';
+    }
+
+    function updateCheckoutMethodUI() {
+      if (checkoutPaymentOption) {
+        checkoutPaymentOption.disabled = !isYooKassaTestMode;
+      }
+
+      checkoutMethodOptions.forEach((input) => {
+        const method = input.closest('.order-form__method');
+        if (!method) return;
+
+        method.classList.toggle('is-selected', input.checked && !input.disabled);
+        method.classList.toggle('is-disabled', input.disabled);
+      });
+
+      if (checkoutPaymentDescription) {
+        checkoutPaymentDescription.textContent = isYooKassaTestMode
+          ? 'Тестовый платёж: реальные деньги не списываются.'
+          : 'Онлайн-оплата временно недоступна: продолжается тестирование.';
+      }
+
+      const isOnlinePaymentSelected = getCheckoutMethod() === 'payment';
+
+      if (orderTestNotice) {
+        orderTestNotice.hidden = !isOnlinePaymentSelected;
+      }
+
+      if (orderSubmit) {
+        orderSubmit.textContent = isOnlinePaymentSelected
+          ? 'Перейти к тестовой оплате'
+          : 'Отправить заявку';
+      }
     }
 
     function loadTurnstileApi() {
@@ -777,15 +820,9 @@
       setBodyScrollLock(SCROLL_LOCKS.ORDER_MODAL, true);
       document.getElementById('orderName').focus();
 
-      if (isYooKassaTestMode) {
-        if (orderModalTitle) orderModalTitle.textContent = 'Тестовое оформление';
-        if (orderTestNotice) orderTestNotice.hidden = false;
-        orderSubmit.textContent = 'Перейти к тестовой оплате';
-      } else {
-        if (orderModalTitle) orderModalTitle.textContent = 'Оформить заявку';
-        if (orderTestNotice) orderTestNotice.hidden = true;
-        orderSubmit.textContent = 'Отправить заявку';
-      }
+      if (orderModalTitle) orderModalTitle.textContent = 'Оформление заказа';
+      if (checkoutRequestOption) checkoutRequestOption.checked = true;
+      updateCheckoutMethodUI();
 
       if (CONFIG.TURNSTILE_SITE_KEY) {
         initializeTurnstileWidget().catch((error) => {
@@ -835,6 +872,10 @@
     headerCart.addEventListener('click', openCart);
     openOrderModal.addEventListener('click', openModal);
     closeOrderModal.addEventListener('click', closeModal);
+    checkoutMethodOptions.forEach((input) => {
+      input.addEventListener('change', updateCheckoutMethodUI);
+    });
+    updateCheckoutMethodUI();
 
     orderModal.addEventListener('click', function(event) {
       if (event.target.hasAttribute('data-order-modal-close')) closeModal();
@@ -956,6 +997,7 @@
         }
       }
 
+      const isOnlinePayment = getCheckoutMethod() === 'payment';
       const formData = new FormData(orderForm);
       const payload = {
         website: String(formData.get('fax_number') || '').trim(),
@@ -969,14 +1011,17 @@
         comment: String(formData.get('comment') || '').trim()
       };
 
-      const requestFingerprint = JSON.stringify(payload);
+      const requestFingerprint = JSON.stringify({
+        ...payload,
+        checkoutMethod: isOnlinePayment ? 'payment' : 'request'
+      });
 
       if (!activeRequestId || activeRequestFingerprint !== requestFingerprint) {
         activeRequestId = createOrderRequestId();
         activeRequestFingerprint = requestFingerprint;
       }
 
-      if (isYooKassaTestMode) {
+      if (isOnlinePayment) {
         payload.action = 'create_yookassa_payment';
         payload.request_id = activeRequestId;
         payload.turnstile_token = turnstileToken;
@@ -991,9 +1036,9 @@
       orderSubmit.disabled = true;
       orderSubmit.classList.add('is-loading');
       orderSubmit.setAttribute('aria-busy', 'true');
-      orderSubmit.textContent = isYooKassaTestMode
+      orderSubmit.textContent = isOnlinePayment
         ? 'Создаём тестовый платёж'
-        : 'Отправляем';
+        : 'Отправляем заявку';
       setFormStatus('', '');
 
       const controller = new AbortController();
@@ -1017,7 +1062,7 @@
           throw new Error(result?.message || result?.error || 'Request failed');
         }
 
-        if (isYooKassaTestMode) {
+        if (isOnlinePayment) {
           const payment = result.payment;
 
           if (payment && payment.status === 'succeeded') {
@@ -1035,6 +1080,7 @@
 
         setFormStatus('Заявка отправлена. Мы свяжемся с вами.', 'success');
         orderForm.reset();
+        updateCheckoutMethodUI();
         activeRequestId = '';
         activeRequestFingerprint = '';
         clearCart();
@@ -1044,7 +1090,7 @@
         if (error.name === 'AbortError') {
           setFormStatus('Сервис не ответил вовремя. Проверьте соединение и попробуйте ещё раз.', 'error');
         } else {
-          const fallbackMessage = isYooKassaTestMode
+          const fallbackMessage = isOnlinePayment
             ? 'Не удалось создать тестовый платёж. Попробуйте ещё раз.'
             : 'Не удалось отправить заявку. Попробуйте ещё раз или свяжитесь с нами по телефону.';
           setFormStatus(
@@ -1060,9 +1106,7 @@
         orderSubmit.disabled = false;
         orderSubmit.classList.remove('is-loading');
         orderSubmit.removeAttribute('aria-busy');
-        orderSubmit.textContent = isYooKassaTestMode
-          ? 'Перейти к тестовой оплате'
-          : 'Отправить заявку';
+        updateCheckoutMethodUI();
       }
     });
 

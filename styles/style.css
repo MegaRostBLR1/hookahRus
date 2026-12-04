@@ -1220,6 +1220,73 @@ section {
   gap: var(--space-sm);
 }
 
+.order-form__methods {
+  display: grid;
+  gap: var(--space-xs);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.order-form__methods legend {
+  margin-bottom: var(--space-xs);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.order-form__method {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: var(--bg-dark);
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.order-form__method.is-selected {
+  border-color: var(--accent);
+  background: rgba(230, 57, 70, 0.07);
+}
+
+.order-form__method.is-disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.order-form__method input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 3px 0 0;
+  accent-color: var(--accent);
+}
+
+.order-form__method input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.order-form__method-copy {
+  display: grid;
+  gap: 4px;
+}
+
+.order-form__method-title {
+  color: var(--white);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.order-form__method-description {
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
 .order-form__turnstile {
   display: flex;
   justify-content: flex-start;
