@@ -664,6 +664,7 @@ function ykBuildReturnUrl_(baseUrl, orderId, statusToken) {
 function ykReconcilePendingPayments_() {
   var config = ykGetConfig_();
   var sheet = ykGetPaymentsSheet_(config);
+  var metaSheet = ykGetPaymentMetaSheet_(config);
   var values = sheet.getDataRange().getValues();
   if (values.length < 2) return;
 
@@ -671,7 +672,9 @@ function ykReconcilePendingPayments_() {
   for (var i = values.length - 1; i >= 1 && checked < 20; i -= 1) {
     var paymentId = String(values[i][YK_PAYMENT_COLUMN_.paymentId] || '');
     var status = String(values[i][YK_PAYMENT_COLUMN_.providerStatus] || '');
-    var syncStatus = String(values[i][YK_PAYMENT_COLUMN_.orderSyncStatus] || '');
+    var orderId = String(values[i][YK_PAYMENT_COLUMN_.orderId] || '');
+    var paymentMeta = ykGetPaymentMeta_(metaSheet, orderId);
+    var syncStatus = paymentMeta.orderSyncStatus;
     var receiptStatus = String(values[i][YK_PAYMENT_COLUMN_.receiptEmailStatus] || '');
     var telegramStatus = String(values[i][YK_PAYMENT_COLUMN_.sellerTelegramStatus] || '');
     var sellerEmailStatus = String(values[i][YK_PAYMENT_COLUMN_.sellerEmailStatus] || '');
@@ -690,15 +693,16 @@ function ykReconcilePendingPayments_() {
     try {
       if (needsOrderSync || needsReceipt || needsSellerTelegram || needsSellerEmail) {
         ykSyncSuccessfulPaymentToOrders_(
-          config, sheet, i + 1, values[i][YK_PAYMENT_COLUMN_.paidAt] || new Date()
+          config, sheet, i + 1, paymentMeta.paidAt || new Date()
         );
       } else {
-        ykRefreshPaymentStatus_(config, sheet, i + 1, String(values[i][YK_PAYMENT_COLUMN_.orderId]));
+        ykRefreshPaymentStatus_(config, sheet, i + 1, orderId);
       }
     } catch (error) {
       console.error('YooKassa status/sync check failed for ' + paymentId + ':', error);
-      sheet.getRange(i + 1, YK_PAYMENT_COLUMN_.lastError + 1)
-        .setValue(safeSheetText_(String(error.message || error).slice(0, 500)));
+      ykSetPaymentMeta_(metaSheet, orderId, {
+        lastError: safeSheetText_(String(error.message || error).slice(0, 500))
+      });
     }
   }
 }
@@ -729,6 +733,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
 
   var config = ykGetConfig_();
   var sheet = ykGetPaymentsSheet_(config);
+  var metaSheet = ykGetPaymentMetaSheet_(config);
   var values = sheet.getDataRange().getValues();
 
   for (var i = 1; i < values.length; i += 1) {
@@ -737,6 +742,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
         String(row[YK_PAYMENT_COLUMN_.statusToken]) !== validToken) continue;
 
     var status = String(row[YK_PAYMENT_COLUMN_.providerStatus] || 'pending');
+    var paymentMeta = ykGetPaymentMeta_(metaSheet, validOrderId);
     if (row[YK_PAYMENT_COLUMN_.paymentId] &&
         status !== 'succeeded' && status !== 'canceled') {
       try {
@@ -746,7 +752,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
       }
     } else if (row[YK_PAYMENT_COLUMN_.paymentId] &&
                status === 'succeeded' &&
-               (String(row[YK_PAYMENT_COLUMN_.orderSyncStatus] || '') !== 'saved' ||
+               (paymentMeta.orderSyncStatus !== 'saved' ||
                 ykShouldRetryReceiptEmail_(
                   String(row[YK_PAYMENT_COLUMN_.receiptEmailStatus] || '')
                 ) ||
@@ -758,7 +764,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
                 ))) {
       try {
         ykSyncSuccessfulPaymentToOrders_(
-          config, sheet, i + 1, row[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+          config, sheet, i + 1, paymentMeta.paidAt || new Date()
         );
       } catch (error) {
         console.error('YooKassa successful order sync/receipt retry failed:', error);
@@ -786,6 +792,8 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
  */
 function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
   var row = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
+  var metaSheet = ykGetPaymentMetaSheet_(config);
+  var paymentMeta = ykGetPaymentMeta_(metaSheet, expectedOrderId);
   var paymentId = String(row[YK_PAYMENT_COLUMN_.paymentId] || '');
   var currentStatus = String(row[YK_PAYMENT_COLUMN_.providerStatus] || 'pending');
 
@@ -795,7 +803,7 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
 
   if (currentStatus === 'succeeded') {
     ykSyncSuccessfulPaymentToOrders_(
-      config, sheet, rowNumber, row[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+      config, sheet, rowNumber, paymentMeta.paidAt || new Date()
     );
     return currentStatus;
   }
@@ -820,11 +828,11 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
     nextStatus = 'succeeded';
     var paidAt = payment.captured_at || new Date();
 
+    ykSetPaymentMeta_(metaSheet, expectedOrderId, { paidAt: paidAt, lastError: '' });
     ykSyncSuccessfulPaymentToOrders_(config, sheet, rowNumber, paidAt);
-    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.paidAt + 1).setValue(paidAt);
   } else if (payment.status === 'canceled') {
     nextStatus = 'canceled';
-    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.paidAt + 1).clearContent();
+    ykSetPaymentMeta_(metaSheet, expectedOrderId, { paidAt: '' });
   } else if (payment.status === 'waiting_for_capture') {
     nextStatus = 'waiting_for_capture';
   } else if (payment.status === 'pending') {
@@ -835,7 +843,7 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
     sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1).setValue(nextStatus);
   }
 
-  sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.lastError + 1).clearContent();
+  ykSetPaymentMeta_(metaSheet, expectedOrderId, { lastError: '' });
   return nextStatus;
 }
 
