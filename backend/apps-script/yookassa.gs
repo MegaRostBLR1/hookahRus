@@ -610,7 +610,7 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
   });
 
   if (!validBaseHeaders) {
-    throw new Error('Структура листа "Заказы" не соответствует ожидаемой.');
+    throw new Error('Структура листа "Заявка" не соответствует ожидаемой.');
   }
 
   var headerWidth = Math.max(sheet.getLastColumn(), CONFIG.ORDER_HEADERS.length);
@@ -690,7 +690,7 @@ function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
         ).trim();
 
         if (existingId && existingId !== orderId) {
-          throw new Error('ID запроса уже связан с другим заказом в листе "Заказы".');
+          throw new Error('ID запроса уже связан с другим заказом в листе "Заявка".');
         }
 
         targetRow = requestMatch.getRow();
