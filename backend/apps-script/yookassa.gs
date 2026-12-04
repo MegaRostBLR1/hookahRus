@@ -1024,11 +1024,23 @@ function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
  */
 function ykShouldRetryReceiptEmail_(status) {
   var value = String(status || '').trim();
-  if (value === 'sent' || value.indexOf('skipped:') === 0) return false;
+  if (value === 'sent' || value === 'Отправлено' ||
+      value.indexOf('skipped:') === 0 || value.indexOf('Пропущено:') === 0) {
+    return false;
+  }
+
+  var timestamp = '';
   if (value.indexOf('sending:') === 0) {
-    var startedAt = new Date(value.substring('sending:'.length)).getTime();
+    timestamp = value.substring('sending:'.length);
+  } else if (value.indexOf('Отправка:') === 0) {
+    timestamp = value.substring('Отправка:'.length).trim();
+  }
+
+  if (timestamp) {
+    var startedAt = new Date(timestamp).getTime();
     return !Number.isFinite(startedAt) || Date.now() - startedAt > 15 * 60 * 1000;
   }
+
   return true;
 }
 
@@ -1942,12 +1954,14 @@ function ykGetPaymentsSheet_(config) {
   if (!sheet) {
     sheet = spreadsheet.insertSheet(config.paymentsSheetName);
     sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length).setValues([YK_PAYMENT_HEADERS_]);
+    ykGetPaymentMetaSheet_(config);
     ykFormatPaymentsSheet_(sheet);
     return sheet;
   }
 
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length).setValues([YK_PAYMENT_HEADERS_]);
+    ykGetPaymentMetaSheet_(config);
     ykFormatPaymentsSheet_(sheet);
     return sheet;
   }
@@ -1965,6 +1979,7 @@ function ykGetPaymentsSheet_(config) {
   });
 
   if (alreadyCurrent) {
+    ykGetPaymentMetaSheet_(config);
     ykFormatPaymentsSheet_(sheet);
     return sheet;
   }
@@ -1972,7 +1987,7 @@ function ykGetPaymentsSheet_(config) {
   var required = [
     'ID заказа', 'Дата создания', 'ID запроса клиента',
     'Ключ защиты от повторов', 'ID платежа', 'Сумма', 'Валюта',
-    'Статус платежа', 'Дата оплаты', 'Тестовый режим', 'Имя клиента',
+    'Статус платежа', 'Имя клиента',
     'Телефон клиента', 'Адрес клиента', 'Комментарий клиента'
   ];
   var available = {};
