@@ -14,14 +14,15 @@ var YK_PAYMENT_HEADERS_ = [
   "Ручной статус","ID заказа","ID запроса клиента","Ключ защиты от повторов","ID платежа",
   "Ссылка на оплату","Дата оплаты","Тестовый режим","Состав корзины (ID × количество)",
   "Токен проверки статуса","Последняя ошибка","Статус переноса в «Заявка»",
-  "Статус ЮKassa (служебный)","Статус письма об оплате"
+  "Статус ЮKassa (служебный)","Статус письма об оплате",
+  "Статус уведомления Telegram","Статус уведомления Email"
 ];
 var YK_PAYMENT_COLUMN_ = {
   createdAt:0,orderComposition:1,amount:2,currency:3,status:4,customerName:5,
   customerPhone:6,customerAddress:7,customerComment:8,customerEmail:9,manualStatus:10,
   orderId:11,requestId:12,idempotenceKey:13,paymentId:14,confirmationUrl:15,
   paidAt:16,testMode:17,cartItems:18,statusToken:19,lastError:20,orderSyncStatus:21,
-  providerStatus:22,receiptEmailStatus:23
+  providerStatus:22,receiptEmailStatus:23,sellerTelegramStatus:24,sellerEmailStatus:25
 };
 
 var YK_PAYMENT_PREVIOUS_HEADERS_ = [
@@ -520,17 +521,22 @@ function ykReconcilePendingPayments_() {
     var status = String(values[i][YK_PAYMENT_COLUMN_.providerStatus] || '');
     var syncStatus = String(values[i][YK_PAYMENT_COLUMN_.orderSyncStatus] || '');
     var receiptStatus = String(values[i][YK_PAYMENT_COLUMN_.receiptEmailStatus] || '');
+    var telegramStatus = String(values[i][YK_PAYMENT_COLUMN_.sellerTelegramStatus] || '');
+    var sellerEmailStatus = String(values[i][YK_PAYMENT_COLUMN_.sellerEmailStatus] || '');
     var needsOrderSync = status === 'succeeded' && syncStatus !== 'saved';
     var needsReceipt = status === 'succeeded' && ykShouldRetryReceiptEmail_(receiptStatus);
+    var needsSellerTelegram = status === 'succeeded' && ykShouldRetryReceiptEmail_(telegramStatus);
+    var needsSellerEmail = status === 'succeeded' && ykShouldRetryReceiptEmail_(sellerEmailStatus);
     var needsStatusRefresh = status === 'pending' || status === 'waiting_for_capture';
 
-    if (!paymentId || (!needsOrderSync && !needsReceipt && !needsStatusRefresh)) {
+    if (!paymentId || (!needsOrderSync && !needsReceipt &&
+        !needsSellerTelegram && !needsSellerEmail && !needsStatusRefresh)) {
       continue;
     }
 
     checked += 1;
     try {
-      if (needsOrderSync || needsReceipt) {
+      if (needsOrderSync || needsReceipt || needsSellerTelegram || needsSellerEmail) {
         ykSyncSuccessfulPaymentToOrders_(
           config, sheet, i + 1, values[i][YK_PAYMENT_COLUMN_.paidAt] || new Date()
         );
@@ -718,9 +724,23 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
       }
     }
 
+    var latestRow = paymentSheet.getRange(
+      paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+    ).getValues()[0];
+    var latestSyncStatus = String(
+      latestRow[YK_PAYMENT_COLUMN_.orderSyncStatus] || ''
+    );
+
+    if (latestSyncStatus === 'saved') {
+      ykSendSellerOrderNotifications_(
+        paymentSheet, paymentRowNumber, latestRow, orderItems,
+        paidAt || latestRow[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+      );
+    }
+
     ykSendPaymentReceiptEmail_(
-      paymentSheet, paymentRowNumber, row, orderItems,
-      paidAt || row[YK_PAYMENT_COLUMN_.paidAt] || new Date()
+      paymentSheet, paymentRowNumber, latestRow, orderItems,
+      paidAt || latestRow[YK_PAYMENT_COLUMN_.paidAt] || new Date()
     );
 
     if (syncError) throw syncError;
@@ -736,6 +756,91 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
   } finally {
     if (acquiredLock) lock.releaseLock();
   }
+}
+
+
+/**
+ * Sends owner notifications for a successfully paid online order.
+ * Telegram and owner email have independent state columns so a retry of one
+ * channel does not resend a notification already accepted by the other.
+ */
+function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
+                                         paymentRow, items, paidAt) {
+  var order = {
+    orderId: String(paymentRow[YK_PAYMENT_COLUMN_.orderId] || ''),
+    createdAt: paymentRow[YK_PAYMENT_COLUMN_.createdAt] || new Date(),
+    items: items.map(function(item) {
+      return {
+        id: item.id,
+        name: item.name,
+        quantity: item.quantity,
+        total: Number(item.total)
+      };
+    }),
+    totalQuantity: items.reduce(function(total, item) {
+      return total + Number(item.quantity);
+    }, 0),
+    total: Number(paymentRow[YK_PAYMENT_COLUMN_.amount]),
+    name: String(paymentRow[YK_PAYMENT_COLUMN_.customerName] || ''),
+    phone: String(paymentRow[YK_PAYMENT_COLUMN_.customerPhone] || ''),
+    address: String(paymentRow[YK_PAYMENT_COLUMN_.customerAddress] || ''),
+    comment: String(paymentRow[YK_PAYMENT_COLUMN_.customerComment] || ''),
+    status: 'Оплачен',
+    paymentMethod: 'ЮKassa',
+    paymentStatus: 'Успешно'
+  };
+
+  var channels = [
+    {
+      name: 'Telegram',
+      column: YK_PAYMENT_COLUMN_.sellerTelegramStatus,
+      sender: function() {
+        if (typeof sendTelegramNotification !== 'function') {
+          throw new Error('Не найдена функция Telegram-уведомлений.');
+        }
+        sendTelegramNotification(order);
+      }
+    },
+    {
+      name: 'Email',
+      column: YK_PAYMENT_COLUMN_.sellerEmailStatus,
+      sender: function() {
+        if (typeof sendEmailNotification !== 'function') {
+          throw new Error('Не найдена функция email-уведомлений.');
+        }
+        sendEmailNotification(order);
+      }
+    }
+  ];
+
+  channels.forEach(function(channel) {
+    var currentStatus = String(
+      paymentSheet.getRange(paymentRowNumber, channel.column + 1).getValue() || ''
+    );
+
+    if (!ykShouldRetryReceiptEmail_(currentStatus)) return;
+
+    paymentSheet.getRange(
+      paymentRowNumber, channel.column + 1
+    ).setValue('sending:' + new Date().toISOString());
+    SpreadsheetApp.flush();
+
+    try {
+      channel.sender();
+      paymentSheet.getRange(
+        paymentRowNumber, channel.column + 1
+      ).setValue('sent');
+    } catch (error) {
+      var message = String(error && (error.message || error) || 'Unknown notification error');
+      paymentSheet.getRange(
+        paymentRowNumber, channel.column + 1
+      ).setValue('error: ' + message.slice(0, 400));
+      console.error(
+        'YooKassa seller ' + channel.name + ' notification failed:',
+        error
+      );
+    }
+  });
 }
 
 
