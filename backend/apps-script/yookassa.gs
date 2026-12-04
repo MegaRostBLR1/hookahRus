@@ -62,7 +62,24 @@ function ykRoutePost_(e) {
     return null;
   }
 
-  if (!body || body.action !== 'create_yookassa_payment') return null;
+  if (!body) return null;
+
+  if (body.action === 'yookassa_webhook') {
+    try {
+      return ykJsonOutput_({
+        success: true,
+        webhook: ykProcessWebhook_(body)
+      });
+    } catch (error) {
+      console.error('YooKassa webhook processing failed:', error);
+      return ykJsonOutput_({
+        success: false,
+        error: 'Webhook processing failed.'
+      });
+    }
+  }
+
+  if (body.action !== 'create_yookassa_payment') return null;
 
   try {
     return ykJsonOutput_({
@@ -79,6 +96,194 @@ function ykRoutePost_(e) {
     });
   }
 }
+
+/**
+ * Processes a notification forwarded by the Cloudflare Worker.
+ * The notification body itself is not trusted: the payment is reloaded
+ * from the authenticated YooKassa API before any local state is changed.
+ */
+function ykProcessWebhook_(request) {
+  var properties = PropertiesService.getScriptProperties();
+  var expectedToken = String(properties.getProperty('YK_WEBHOOK_SECRET') || '');
+  var providedToken = String(request.webhook_token || '');
+
+  if (!expectedToken || !ykConstantTimeEquals_(providedToken, expectedToken)) {
+    throw new Error('Webhook authorization failed.');
+  }
+
+  var event = String(request.event || '').trim();
+  var paymentId = String(request.payment_id || '').trim();
+  var supportedEvents = [
+    'payment.succeeded',
+    'payment.canceled',
+    'payment.waiting_for_capture'
+  ];
+
+  if (supportedEvents.indexOf(event) === -1) {
+    throw new Error('Unsupported YooKassa webhook event.');
+  }
+
+  if (!/^[A-Za-z0-9-]{20,80}$/.test(paymentId)) {
+    throw new Error('Invalid YooKassa payment ID.');
+  }
+
+  var config = ykGetConfig_();
+  var sheet = ykGetPaymentsSheet_(config);
+  var paymentRowNumber = ykFindPaymentRowByPaymentId_(sheet, paymentId);
+
+  if (!paymentRowNumber) {
+    throw new Error('Webhook payment does not match a local order.');
+  }
+
+  var row = sheet.getRange(
+    paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+  ).getValues()[0];
+
+  var expectedOrderId = String(row[YK_PAYMENT_COLUMN_.orderId] || '');
+  var expectedRequestId = String(row[YK_PAYMENT_COLUMN_.requestId] || '');
+  var expectedAmount = Number(row[YK_PAYMENT_COLUMN_.amount]);
+  var expectedCurrency = String(row[YK_PAYMENT_COLUMN_.currency] || '');
+  var rowIsTestPayment = row[YK_PAYMENT_COLUMN_.testMode] === true ||
+    String(row[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true';
+
+  if (!expectedOrderId || !expectedRequestId || !rowIsTestPayment) {
+    throw new Error('Local payment record is incomplete or is not a test payment.');
+  }
+
+  // Never trust the event payload's status, amount, metadata or paid flag.
+  var payment = ykApiRequest_(
+    'get', '/payments/' + encodeURIComponent(paymentId), null, null, config
+  );
+
+  var actualAmount = payment.amount ? Number(payment.amount.value) : NaN;
+  var amountMatches = Number.isFinite(actualAmount) &&
+    actualAmount.toFixed(2) === expectedAmount.toFixed(2) &&
+    payment.amount.currency === expectedCurrency;
+
+  if (String(payment.id || '') !== paymentId ||
+      !payment.metadata ||
+      String(payment.metadata.order_id || '') !== expectedOrderId ||
+      String(payment.metadata.request_id || '') !== expectedRequestId ||
+      !amountMatches ||
+      payment.test !== true) {
+    throw new Error('Authenticated YooKassa payment does not match the stored order.');
+  }
+
+  var providerStatus = String(payment.status || '');
+  var paidAt = payment.captured_at ? new Date(payment.captured_at) : new Date();
+
+  if (providerStatus === 'succeeded') {
+    if (payment.paid !== true) {
+      throw new Error('YooKassa reports succeeded without paid=true.');
+    }
+
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
+    ).setValue('succeeded');
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.paidAt + 1
+    ).setValue(paidAt);
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
+    ).clearContent();
+    ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
+
+    // This function is idempotent: the order row is keyed by order/request ID,
+    // and the email marker prevents duplicate confirmations on retried events.
+    ykSyncSuccessfulPaymentToOrders_(
+      config, sheet, paymentRowNumber, paidAt
+    );
+
+    return {
+      event: event,
+      payment_id: paymentId,
+      status: 'succeeded',
+      processed: true
+    };
+  }
+
+  if (providerStatus === 'canceled') {
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
+    ).setValue('canceled');
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.paidAt + 1
+    ).clearContent();
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
+    ).clearContent();
+    ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
+
+    return {
+      event: event,
+      payment_id: paymentId,
+      status: 'canceled',
+      processed: true
+    };
+  }
+
+  if (providerStatus === 'pending' || providerStatus === 'waiting_for_capture') {
+    sheet.getRange(
+      paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
+    ).setValue(providerStatus);
+    ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
+
+    // If YooKassa notified us about a terminal event but its authenticated
+    // API still returns a non-terminal state, ask YooKassa to retry delivery.
+    if (event === 'payment.succeeded' || event === 'payment.canceled') {
+      throw new Error('Webhook event and current YooKassa payment state are not synchronized yet.');
+    }
+
+    return {
+      event: event,
+      payment_id: paymentId,
+      status: providerStatus,
+      processed: true
+    };
+  }
+
+  throw new Error('Unexpected YooKassa payment status: ' + providerStatus);
+}
+
+
+/**
+ * Finds a payment row by the provider-generated payment ID.
+ */
+function ykFindPaymentRowByPaymentId_(sheet, paymentId) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+
+  var match = sheet.getRange(
+    2,
+    YK_PAYMENT_COLUMN_.paymentId + 1,
+    lastRow - 1,
+    1
+  )
+    .createTextFinder(paymentId)
+    .matchCase(true)
+    .matchEntireCell(true)
+    .findNext();
+
+  return match ? match.getRow() : 0;
+}
+
+
+/**
+ * Compares the Worker-to-Apps-Script shared secret without an early
+ * character-by-character exit.
+ */
+function ykConstantTimeEquals_(provided, expected) {
+  var left = String(provided || '');
+  var right = String(expected || '');
+  if (!left || !right || left.length !== right.length) return false;
+
+  var difference = 0;
+  for (var i = 0; i < left.length; i += 1) {
+    difference |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  }
+  return difference === 0;
+}
+
 
 function ykRouteGet_(e) {
   var params = e && e.parameter ? e.parameter : {};
