@@ -405,13 +405,30 @@
         <button class="order-modal__close" id="closeOrderModal" type="button" aria-label="Закрыть форму">&times;</button>
         <div class="order-modal__content">
             <h2 class="order-modal__title" id="order-modal-title">Оформить заявку</h2>
-            <p class="order-form__test-notice" id="orderTestNotice" hidden>Тестовый режим: платёж имитируется, реальные деньги не списываются. Не используйте эту форму для реальных заказов.</p>
+            <p class="order-form__test-notice" id="orderTestNotice" hidden>Тестовая оплата YooKassa: реальные деньги не списываются. Не используйте тестовый режим для оформления реальных заказов.</p>
             <div class="order-modal__summary" id="orderModalSummary"></div>
             <form class="order-form" id="orderForm" novalidate>
                 <div class="order-form__trap" aria-hidden="true">
                     <label for="orderFax">Fax</label>
                     <input id="orderFax" name="fax_number" type="text" tabindex="-1" autocomplete="off">
                 </div>
+                <fieldset class="order-form__methods" id="orderCheckoutMethods">
+                    <legend>Способ оформления</legend>
+                    <label class="order-form__method is-selected" for="checkoutMethodRequest">
+                        <input id="checkoutMethodRequest" type="radio" name="checkoutMethod" value="request" checked>
+                        <span class="order-form__method-copy">
+                            <span class="order-form__method-title">Оставить заявку</span>
+                            <span class="order-form__method-description">Мы свяжемся с вами для уточнения заказа.</span>
+                        </span>
+                    </label>
+                    <label class="order-form__method is-disabled" for="checkoutMethodPayment">
+                        <input id="checkoutMethodPayment" type="radio" name="checkoutMethod" value="payment" disabled>
+                        <span class="order-form__method-copy">
+                            <span class="order-form__method-title">Оплатить онлайн</span>
+                            <span class="order-form__method-description" id="checkoutPaymentDescription">Онлайн-оплата временно недоступна: продолжается тестирование.</span>
+                        </span>
+                    </label>
+                </fieldset>
                 <div class="order-form__field">
                     <label for="orderName">ФИО <span aria-hidden="true">*</span></label>
                     <input id="orderName" name="name" type="text" autocomplete="name" required maxlength="80" aria-describedby="orderNameError">
