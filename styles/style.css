@@ -1313,6 +1313,10 @@ section {
   gap: 6px;
 }
 
+.order-form__field[hidden] {
+  display: none;
+}
+
 .order-form__field label {
   font-weight: 600;
   font-size: 0.9rem;
