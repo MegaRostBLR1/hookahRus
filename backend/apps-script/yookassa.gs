@@ -824,11 +824,6 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
 
 
 /**
- * Copies a verified successful YooKassa payment into the regular Orders sheet.
- * The script lock prevents duplicate rows when the webhook, status endpoint
- * and fallback trigger reconcile the same payment concurrently.
- */
-/**
  * Processes a confirmed online payment without writing to the regular inquiry sheet.
  * The payment remains in "Оплачен онлайн"; buyer and seller notifications are
  * retried independently using their status columns.
