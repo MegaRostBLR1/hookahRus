@@ -18,6 +18,7 @@ var YK_PAYMENT_HEADERS_ = [
   "Телефон клиента",
   "Адрес клиента",
   "Комментарий клиента",
+  "Ручной статус",
   "ID заказа",
   "ID запроса клиента",
   "Ключ защиты от повторов",
@@ -28,15 +29,33 @@ var YK_PAYMENT_HEADERS_ = [
   "Состав корзины (ID × количество)",
   "Токен проверки статуса",
   "Последняя ошибка",
-  "Статус переноса в «Заявка»"
+  "Статус переноса в «Заявка»",
+  "Статус ЮKassa (служебный)"
 ];
 
 var YK_PAYMENT_COLUMN_ = {
-  createdAt: 0, orderComposition: 1, amount: 2, currency: 3, status: 4,
-  customerName: 5, customerPhone: 6, customerAddress: 7, customerComment: 8,
-  orderId: 9, requestId: 10, idempotenceKey: 11, paymentId: 12,
-  confirmationUrl: 13, paidAt: 14, testMode: 15, cartItems: 16,
-  statusToken: 17, lastError: 18, orderSyncStatus: 19
+  createdAt: 0,
+  orderComposition: 1,
+  amount: 2,
+  currency: 3,
+  status: 4,
+  customerName: 5,
+  customerPhone: 6,
+  customerAddress: 7,
+  customerComment: 8,
+  manualStatus: 9,
+  orderId: 10,
+  requestId: 11,
+  idempotenceKey: 12,
+  paymentId: 13,
+  confirmationUrl: 14,
+  paidAt: 15,
+  testMode: 16,
+  cartItems: 17,
+  statusToken: 18,
+  lastError: 19,
+  orderSyncStatus: 20,
+  providerStatus: 21
 };
 
 var YK_PAYMENT_PREVIOUS_HEADERS_ = [
@@ -168,15 +187,15 @@ function ykCreatePayment_(request) {
       }
 
       if (existing.paymentId && existing.confirmationUrl &&
-          (existing.status === 'pending' || existing.status === 'waiting_for_capture')) {
+          (existing.providerStatus === 'pending' || existing.providerStatus === 'waiting_for_capture')) {
         return ykPaymentResponse_(existing, true);
       }
 
-      if (existing.status === 'succeeded') {
+      if (existing.providerStatus === 'succeeded') {
         return ykPaymentResponse_(existing, true);
       }
 
-      if (existing.status === 'canceled') {
+      if (existing.providerStatus === 'canceled') {
         throw ykPublicError_(
           'Этот платёж уже отменён. Обновите страницу и создайте новый тестовый платёж.'
         );
@@ -198,7 +217,7 @@ function ykCreatePayment_(request) {
       safeSheetText_(ykBuildOrderComposition_(calculated.items));
     paymentRow[YK_PAYMENT_COLUMN_.amount] = calculated.amount;
     paymentRow[YK_PAYMENT_COLUMN_.currency] = config.currency;
-    paymentRow[YK_PAYMENT_COLUMN_.status] = 'creating';
+    paymentRow[YK_PAYMENT_COLUMN_.providerStatus] = 'creating';
     paymentRow[YK_PAYMENT_COLUMN_.customerName] = safeSheetText_(customer.name);
     paymentRow[YK_PAYMENT_COLUMN_.customerPhone] = safeSheetText_(customer.phone);
     paymentRow[YK_PAYMENT_COLUMN_.customerAddress] = safeSheetText_(customer.address);
@@ -256,12 +275,13 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
 
     var row = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
     row[YK_PAYMENT_COLUMN_.paymentId] = response.id;
-    row[YK_PAYMENT_COLUMN_.status] = response.status || 'pending';
+    row[YK_PAYMENT_COLUMN_.providerStatus] = response.status || 'pending';
     row[YK_PAYMENT_COLUMN_.confirmationUrl] = response.confirmation.confirmation_url;
     row[YK_PAYMENT_COLUMN_.paidAt] =
       response.paid ? (response.captured_at || new Date()) : '';
     row[YK_PAYMENT_COLUMN_.lastError] = '';
     sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).setValues([row]);
+    ykSetPaymentStatusFormula_(sheet, rowNumber);
 
     if (response.status === 'succeeded' && response.paid === true) {
       var paidAt = response.captured_at || new Date();
@@ -283,7 +303,7 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
       reused: false
     };
   } catch (error) {
-    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.status + 1).setValue('creation_failed');
+    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1).setValue('creation_failed');
     sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.lastError + 1).setValue(String(error.message || error).slice(0, 500));
     throw ykPublicError_('Платёжный сервис временно недоступен. Попробуйте позже.');
   }
@@ -293,7 +313,7 @@ function ykPaymentResponse_(record, reused) {
   return {
     order_id: record.orderId,
     payment_id: record.paymentId,
-    status: record.status,
+    status: record.providerStatus,
     confirmation_url: record.confirmationUrl,
     status_token: record.statusToken,
     reused: Boolean(reused)
@@ -321,7 +341,7 @@ function ykReconcilePendingPayments_() {
   var checked = 0;
   for (var i = values.length - 1; i >= 1 && checked < 20; i -= 1) {
     var paymentId = String(values[i][YK_PAYMENT_COLUMN_.paymentId] || '');
-    var status = String(values[i][YK_PAYMENT_COLUMN_.status] || '');
+    var status = String(values[i][YK_PAYMENT_COLUMN_.providerStatus] || '');
     var syncStatus = String(values[i][YK_PAYMENT_COLUMN_.orderSyncStatus] || '');
     var needsOrderSync = status === 'succeeded' && syncStatus !== 'saved';
     var needsStatusRefresh = status === 'pending' || status === 'waiting_for_capture';
@@ -380,7 +400,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
     if (String(row[YK_PAYMENT_COLUMN_.orderId]) !== validOrderId ||
         String(row[YK_PAYMENT_COLUMN_.statusToken]) !== validToken) continue;
 
-    var status = String(row[YK_PAYMENT_COLUMN_.status] || 'pending');
+    var status = String(row[YK_PAYMENT_COLUMN_.providerStatus] || 'pending');
     if (row[YK_PAYMENT_COLUMN_.paymentId] &&
         status !== 'succeeded' && status !== 'canceled') {
       try {
@@ -422,7 +442,7 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
 function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
   var row = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
   var paymentId = String(row[YK_PAYMENT_COLUMN_.paymentId] || '');
-  var currentStatus = String(row[YK_PAYMENT_COLUMN_.status] || 'pending');
+  var currentStatus = String(row[YK_PAYMENT_COLUMN_.providerStatus] || 'pending');
 
   if (!paymentId || currentStatus === 'canceled') {
     return currentStatus;
@@ -467,7 +487,7 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
   }
 
   if (nextStatus !== currentStatus) {
-    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.status + 1).setValue(nextStatus);
+    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1).setValue(nextStatus);
   }
 
   sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.lastError + 1).clearContent();
@@ -599,7 +619,13 @@ function ykMigratePaymentSheet_(sheet,oldHeaders,config) {
     row[YK_PAYMENT_COLUMN_.orderComposition]=orderItems.length?ykBuildOrderComposition_(orderItems):'';
     row[YK_PAYMENT_COLUMN_.amount]=read(record,'Сумма');
     row[YK_PAYMENT_COLUMN_.currency]=read(record,'Валюта');
-    row[YK_PAYMENT_COLUMN_.status]=read(record,'Статус платежа');
+    var legacyStatus=String(read(record,'Статус платежа')||'pending').trim().toLowerCase();
+    if(['оплачен','ошибка оплаты','не оплачен'].indexOf(legacyStatus)!==-1){
+      row[YK_PAYMENT_COLUMN_.providerStatus]='pending';
+      row[YK_PAYMENT_COLUMN_.manualStatus]=legacyStatus;
+    }else{
+      row[YK_PAYMENT_COLUMN_.providerStatus]=legacyStatus||'pending';
+    }
     row[YK_PAYMENT_COLUMN_.customerName]=read(record,'Имя клиента');
     row[YK_PAYMENT_COLUMN_.customerPhone]=read(record,'Телефон клиента');
     row[YK_PAYMENT_COLUMN_.customerAddress]=read(record,'Адрес клиента');
@@ -621,15 +647,92 @@ function ykMigratePaymentSheet_(sheet,oldHeaders,config) {
   sheet.getRange(1,1,output.length,YK_PAYMENT_HEADERS_.length).setValues(output);
   ykFormatPaymentsSheet_(sheet);
 }
+/**
+ * Builds a locale-aware formula: the user-facing status is derived from the
+ * verified YooKassa state unless a manual override is selected.
+ */
+function ykBuildPaymentStatusFormula_(sheet) {
+  var locale = String(sheet.getParent().getSpreadsheetLocale() || 'en_US').toLowerCase();
+  var separator = /^(ru|be|uk|nl|de|fr|es|it|pt|pl|cs|sk|da|fi|no|sv|tr|hu|ro|bg|el)/.test(locale)
+    ? ';'
+    : ',';
+
+  return '=IF(COUNTA(RC[5]' + separator + 'RC[17])=0' + separator +
+    '""' + separator +
+    'IF(RC[5]<>""' + separator +
+      'RC[5]' + separator +
+      'IF(RC[17]="succeeded"' + separator +
+        '"оплачен"' + separator +
+        'IF(RC[17]="creation_failed"' + separator +
+          '"ошибка оплаты"' + separator +
+          '"не оплачен"))))';
+}
+
+function ykSetPaymentStatusFormula_(sheet, rowNumber) {
+  sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.status + 1)
+    .setFormulaR1C1(ykBuildPaymentStatusFormula_(sheet));
+}
+
 function ykFormatPaymentsSheet_(sheet) {
   sheet.setFrozenRows(1);
-  [155,460,125,85,145,165,155,220,260].forEach(function(width,index){sheet.setColumnWidth(index+1,width);});
-  sheet.getRange(1,1,1,YK_PAYMENT_HEADERS_.length).setWrap(true).setFontWeight('bold');
-  var lastRow=sheet.getLastRow();if(lastRow<2)return;
-  sheet.getRange(2,YK_PAYMENT_COLUMN_.createdAt+1,lastRow-1,1).setNumberFormat('dd.MM.yyyy HH:mm:ss');
-  sheet.getRange(2,YK_PAYMENT_COLUMN_.amount+1,lastRow-1,1).setNumberFormat('#,##0.00');
-  sheet.getRange(2,YK_PAYMENT_COLUMN_.paidAt+1,lastRow-1,1).setNumberFormat('dd.MM.yyyy HH:mm:ss');
-  sheet.getRange(2,YK_PAYMENT_COLUMN_.orderComposition+1,lastRow-1,1).setWrap(true);
+
+  [155, 460, 125, 85, 145, 165, 155, 220, 260].forEach(function(width, index) {
+    sheet.setColumnWidth(index + 1, width);
+  });
+  sheet.setColumnWidth(YK_PAYMENT_COLUMN_.manualStatus + 1, 180);
+  sheet.setColumnWidth(YK_PAYMENT_COLUMN_.providerStatus + 1, 190);
+
+  sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
+    .setWrap(true)
+    .setFontWeight('bold');
+
+  sheet.getRange(1, YK_PAYMENT_COLUMN_.manualStatus + 1)
+    .setNote(
+      'Выберите ручной статус из списка. Оставьте ячейку пустой, чтобы отображался ' +
+      'автоматический статус ЮKassa. Ручная корректировка меняет только отображение ' +
+      'в этом журнале и не подтверждает оплату для переноса заказа в лист «Заявка».'
+    );
+
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) {
+    sheet.hideColumns(YK_PAYMENT_COLUMN_.providerStatus + 1);
+    return;
+  }
+
+  sheet.getRange(2, YK_PAYMENT_COLUMN_.createdAt + 1, lastRow - 1, 1)
+    .setNumberFormat('dd.MM.yyyy HH:mm:ss');
+  sheet.getRange(2, YK_PAYMENT_COLUMN_.amount + 1, lastRow - 1, 1)
+    .setNumberFormat('#,##0.00');
+  sheet.getRange(2, YK_PAYMENT_COLUMN_.paidAt + 1, lastRow - 1, 1)
+    .setNumberFormat('dd.MM.yyyy HH:mm:ss');
+  sheet.getRange(2, YK_PAYMENT_COLUMN_.orderComposition + 1, lastRow - 1, 1)
+    .setWrap(true);
+
+  var manualStatusRange = sheet.getRange(
+    2,
+    YK_PAYMENT_COLUMN_.manualStatus + 1,
+    lastRow - 1,
+    1
+  );
+  var statusValidation = SpreadsheetApp.newDataValidation()
+    .requireValueInList(['оплачен', 'ошибка оплаты', 'не оплачен'], true)
+    .setAllowInvalid(false)
+    .build();
+  manualStatusRange.setDataValidation(statusValidation);
+
+  var statusFormulas = [];
+  for (var row = 2; row <= lastRow; row += 1) {
+    statusFormulas.push([ykBuildPaymentStatusFormula_(sheet)]);
+  }
+  sheet.getRange(
+    2,
+    YK_PAYMENT_COLUMN_.status + 1,
+    lastRow - 1,
+    1
+  ).setFormulasR1C1(statusFormulas);
+
+  sheet.hideColumns(YK_PAYMENT_COLUMN_.providerStatus + 1);
+
   if (typeof sheet.autoResizeRows === 'function') {
     sheet.autoResizeRows(2, lastRow - 1);
   }
@@ -1028,7 +1131,7 @@ function ykFindPaymentByRequestId_(sheet,requestId){
       row:i+1,orderId:String(row[YK_PAYMENT_COLUMN_.orderId]),
       idempotenceKey:String(row[YK_PAYMENT_COLUMN_.idempotenceKey]),
       paymentId:String(row[YK_PAYMENT_COLUMN_.paymentId]),amount:String(row[YK_PAYMENT_COLUMN_.amount]),
-      currency:String(row[YK_PAYMENT_COLUMN_.currency]),status:String(row[YK_PAYMENT_COLUMN_.status]),
+      currency:String(row[YK_PAYMENT_COLUMN_.currency]),providerStatus:String(row[YK_PAYMENT_COLUMN_.providerStatus]),
       confirmationUrl:String(row[YK_PAYMENT_COLUMN_.confirmationUrl]),cartItems:String(row[YK_PAYMENT_COLUMN_.cartItems]||''),
       statusToken:String(row[YK_PAYMENT_COLUMN_.statusToken]),customerName:String(row[YK_PAYMENT_COLUMN_.customerName]),
       customerPhone:String(row[YK_PAYMENT_COLUMN_.customerPhone]),customerAddress:String(row[YK_PAYMENT_COLUMN_.customerAddress]),
