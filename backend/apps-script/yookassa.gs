@@ -12,17 +12,25 @@ var YK_PAYMENT_HEADERS_ = [
   "Дата создания","Состав заказа","Сумма","Валюта","Статус платежа",
   "Имя клиента","Телефон клиента","Адрес клиента","Комментарий клиента","Email клиента",
   "ID заказа","ID запроса клиента","Ключ защиты от повторов","ID платежа",
-  "Ссылка на оплату","Дата оплаты","Тестовый режим","Состав корзины (ID × количество)",
-  "Токен проверки статуса","Последняя ошибка","Статус переноса в «Заявка»",
-  "Статус ЮKassa (служебный)","Статус письма об оплате",
-  "Статус уведомления Telegram","Статус уведомления Email"
+  "Ссылка на оплату","Токен проверки статуса","Статус ЮKassa (служебный)",
+  "Статус письма об оплате","Статус уведомления Telegram","Статус уведомления Email"
 ];
 var YK_PAYMENT_COLUMN_ = {
   createdAt:0,orderComposition:1,amount:2,currency:3,status:4,customerName:5,
   customerPhone:6,customerAddress:7,customerComment:8,customerEmail:9,
   orderId:10,requestId:11,idempotenceKey:12,paymentId:13,confirmationUrl:14,
-  paidAt:15,testMode:16,cartItems:17,statusToken:18,lastError:19,orderSyncStatus:20,
-  providerStatus:21,receiptEmailStatus:22,sellerTelegramStatus:23,sellerEmailStatus:24
+  statusToken:15,providerStatus:16,receiptEmailStatus:17,sellerTelegramStatus:18,
+  sellerEmailStatus:19
+};
+
+var YK_PAYMENT_META_SHEET_NAME_ = "YK_PaymentMeta";
+var YK_PAYMENT_META_HEADERS_ = [
+  "ID заказа","Дата оплаты","Тестовый режим",
+  "Состав корзины (ID × количество)","Последняя ошибка",
+  "Статус переноса в «Заявка»"
+];
+var YK_PAYMENT_META_COLUMN_ = {
+  orderId:0,paidAt:1,testMode:2,cartItems:3,lastError:4,orderSyncStatus:5
 };
 
 var YK_PAYMENT_PREVIOUS_HEADERS_ = [
@@ -246,6 +254,144 @@ function ykProcessWebhook_(request) {
   throw new Error('Unexpected YooKassa payment status: ' + providerStatus);
 }
 
+
+/**
+ * Returns the private technical sheet used to keep operational fields out of
+ * the visible payment register. The data is keyed by the stable order ID.
+ */
+function ykGetPaymentMetaSheet_(config) {
+  var spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
+  var sheet = spreadsheet.getSheetByName(YK_PAYMENT_META_SHEET_NAME_);
+
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(YK_PAYMENT_META_SHEET_NAME_);
+    sheet.getRange(1, 1, 1, YK_PAYMENT_META_HEADERS_.length)
+      .setValues([YK_PAYMENT_META_HEADERS_]);
+    sheet.setFrozenRows(1);
+    sheet.hideSheet();
+    return sheet;
+  }
+
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, YK_PAYMENT_META_HEADERS_.length)
+      .setValues([YK_PAYMENT_META_HEADERS_]);
+  } else {
+    var headers = sheet.getRange(1, 1, 1, YK_PAYMENT_META_HEADERS_.length)
+      .getDisplayValues()[0]
+      .map(function(value) { return String(value || '').trim(); });
+    var valid = YK_PAYMENT_META_HEADERS_.every(function(header, index) {
+      return headers[index] === header;
+    });
+    if (!valid) {
+      throw new Error('Структура скрытого листа технических данных платежей не распознана. Данные не изменены.');
+    }
+  }
+
+  sheet.hideSheet();
+  return sheet;
+}
+
+function ykFindPaymentMetaRow_(metaSheet, orderId) {
+  var lastRow = metaSheet.getLastRow();
+  if (lastRow < 2 || !orderId) return 0;
+
+  var match = metaSheet.getRange(
+    2, YK_PAYMENT_META_COLUMN_.orderId + 1, lastRow - 1, 1
+  ).createTextFinder(String(orderId))
+    .matchCase(true)
+    .matchEntireCell(true)
+    .findNext();
+
+  return match ? match.getRow() : 0;
+}
+
+function ykGetPaymentMeta_(metaSheet, orderId) {
+  var rowNumber = ykFindPaymentMetaRow_(metaSheet, orderId);
+  var values = rowNumber
+    ? metaSheet.getRange(rowNumber, 1, 1, YK_PAYMENT_META_HEADERS_.length).getValues()[0]
+    : [];
+
+  return {
+    row: rowNumber,
+    orderId: String(orderId || ''),
+    paidAt: values[YK_PAYMENT_META_COLUMN_.paidAt] || '',
+    testMode: values[YK_PAYMENT_META_COLUMN_.testMode] === true ||
+      String(values[YK_PAYMENT_META_COLUMN_.testMode]).toLowerCase() === 'true',
+    cartItems: String(values[YK_PAYMENT_META_COLUMN_.cartItems] || ''),
+    lastError: String(values[YK_PAYMENT_META_COLUMN_.lastError] || ''),
+    orderSyncStatus: String(values[YK_PAYMENT_META_COLUMN_.orderSyncStatus] || '')
+  };
+}
+
+function ykSetPaymentMeta_(metaSheet, orderId, updates) {
+  var id = String(orderId || '').trim();
+  if (!id) throw new Error('Нельзя сохранить технические данные платежа без ID заказа.');
+
+  var rowNumber = ykFindPaymentMetaRow_(metaSheet, id);
+  var values = rowNumber
+    ? metaSheet.getRange(rowNumber, 1, 1, YK_PAYMENT_META_HEADERS_.length).getValues()[0]
+    : [id, '', true, '', '', ''];
+  var fields = {
+    paidAt: YK_PAYMENT_META_COLUMN_.paidAt,
+    testMode: YK_PAYMENT_META_COLUMN_.testMode,
+    cartItems: YK_PAYMENT_META_COLUMN_.cartItems,
+    lastError: YK_PAYMENT_META_COLUMN_.lastError,
+    orderSyncStatus: YK_PAYMENT_META_COLUMN_.orderSyncStatus
+  };
+
+  Object.keys(fields).forEach(function(key) {
+    if (Object.prototype.hasOwnProperty.call(updates, key)) {
+      values[fields[key]] = updates[key] === null ? '' : updates[key];
+    }
+  });
+
+  values[YK_PAYMENT_META_COLUMN_.orderId] = id;
+
+  if (rowNumber) {
+    metaSheet.getRange(rowNumber, 1, 1, YK_PAYMENT_META_HEADERS_.length)
+      .setValues([values]);
+  } else {
+    metaSheet.appendRow(values);
+  }
+}
+
+function ykLocalizeNotificationStatus_(status) {
+  var value = String(status || '').trim();
+  if (!value) return '';
+  if (value === 'sent' || value === 'Отправлено') return 'Отправлено';
+  if (value.indexOf('sending:') === 0) return 'Отправка: ' + value.slice('sending:'.length);
+  if (value.indexOf('Отправка:') === 0) return value;
+  if (value.indexOf('error:') === 0) return 'Ошибка: ' + value.slice('error:'.length).trim();
+  if (value.indexOf('Ошибка:') === 0) return value;
+  if (value.indexOf('skipped:') === 0) return 'Пропущено: ' + value.slice('skipped:'.length).trim();
+  if (value.indexOf('Пропущено:') === 0) return value;
+  return value;
+}
+
+/**
+ * Parses local and legacy notification markers for independent channel retries.
+ */
+function ykShouldRetryReceiptEmail_(status) {
+  var value = String(status || '').trim();
+  if (value === 'sent' || value === 'Отправлено' ||
+      value.indexOf('skipped:') === 0 || value.indexOf('Пропущено:') === 0) {
+    return false;
+  }
+
+  var timestamp = '';
+  if (value.indexOf('sending:') === 0) {
+    timestamp = value.substring('sending:'.length);
+  } else if (value.indexOf('Отправка:') === 0) {
+    timestamp = value.substring('Отправка:'.length).trim();
+  }
+
+  if (timestamp) {
+    var startedAt = new Date(timestamp).getTime();
+    return !Number.isFinite(startedAt) || Date.now() - startedAt > 15 * 60 * 1000;
+  }
+
+  return true;
+}
 
 /**
  * Finds a payment row by the provider-generated payment ID.
