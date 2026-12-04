@@ -421,6 +421,8 @@
     const checkoutRequestOption = orderForm.querySelector('input[name="checkoutMethod"][value="request"]');
     const checkoutPaymentOption = orderForm.querySelector('input[name="checkoutMethod"][value="payment"]');
     const checkoutPaymentDescription = document.getElementById('checkoutPaymentDescription');
+    const orderEmailField = document.getElementById('orderEmailField');
+    const orderEmailInput = document.getElementById('orderEmail');
     if (!orderCart || !orderForm || orderFormInitialized) return;
 
     orderFormInitialized = true;
@@ -467,6 +469,18 @@
 
       if (orderTestNotice) {
         orderTestNotice.hidden = !isOnlinePaymentSelected;
+      }
+
+      if (orderEmailField && orderEmailInput) {
+        orderEmailField.hidden = !isOnlinePaymentSelected;
+        orderEmailInput.required = isOnlinePaymentSelected;
+
+        if (!isOnlinePaymentSelected) {
+          const emailError = document.getElementById('orderEmailError');
+          if (emailError) emailError.textContent = '';
+          orderEmailInput.setAttribute('aria-invalid', 'false');
+          orderEmailInput.classList.remove('is-invalid');
+        }
       }
 
       if (orderSubmit) {
@@ -754,6 +768,18 @@
           return '';
         }
       },
+      email: {
+        input: document.getElementById('orderEmail'),
+        error: document.getElementById('orderEmailError'),
+        validate(value) {
+          if (getCheckoutMethod() !== 'payment') return '';
+          if (!value) return 'Укажите Email для получения подтверждения оплаты.';
+          if (value.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+            return 'Введите корректный Email.';
+          }
+          return '';
+        }
+      },
       address: {
         input: document.getElementById('orderAddress'),
         error: document.getElementById('orderAddressError'),
@@ -1004,6 +1030,10 @@
         address: String(formData.get('address') || '').trim(),
         comment: String(formData.get('comment') || '').trim()
       };
+
+      if (isOnlinePayment) {
+        payload.email = String(formData.get('email') || '').trim();
+      }
 
       const requestFingerprint = JSON.stringify({
         ...payload,

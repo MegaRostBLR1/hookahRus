@@ -439,6 +439,11 @@
                     <input id="orderPhone" name="phone" type="tel" autocomplete="tel" inputmode="tel" required maxlength="30" aria-describedby="orderPhoneError">
                     <p class="order-form__error" id="orderPhoneError"></p>
                 </div>
+                <div class="order-form__field" id="orderEmailField" hidden>
+                    <label for="orderEmail">Email для подтверждения оплаты <span aria-hidden="true">*</span></label>
+                    <input id="orderEmail" name="email" type="email" autocomplete="email" inputmode="email" maxlength="254" aria-describedby="orderEmailError">
+                    <p class="order-form__error" id="orderEmailError"></p>
+                </div>
                 <div class="order-form__field">
                     <label for="orderAddress">Адрес <span aria-hidden="true">*</span></label>
                     <input id="orderAddress" name="address" type="text" autocomplete="street-address" required maxlength="200" aria-describedby="orderAddressError">
