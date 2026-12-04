@@ -505,9 +505,8 @@ function ykBuildReturnUrl_(baseUrl, orderId, statusToken) {
 }
 
 /**
- * Apps Script ContentService serves responses through a Google redirect URL.
- * To avoid relying on redirect handling for YooKassa notifications, pending
- * payment states are reconciled by querying YooKassa from a time-driven trigger.
+ * Fallback reconciliation for payments whose webhook delivery or follow-up
+ * processing was temporarily unavailable. The webhook remains the primary path.
  */
 function ykReconcilePendingPayments_() {
   var config = ykGetConfig_();
@@ -690,8 +689,8 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
 
 /**
  * Copies a verified successful YooKassa payment into the regular Orders sheet.
- * The script lock prevents duplicate rows when the status endpoint and trigger
- * reconcile the same payment concurrently.
+ * The script lock prevents duplicate rows when the webhook, status endpoint
+ * and fallback trigger reconcile the same payment concurrently.
  */
 function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber, paidAt) {
   var lock = LockService.getScriptLock();
@@ -793,7 +792,10 @@ function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
     comment: String(paymentRow[YK_PAYMENT_COLUMN_.customerComment] || ''),
     status: 'Оплачен',
     paymentMethod: 'ЮKassa',
-    paymentStatus: 'Успешно'
+    paymentStatus: (
+      paymentRow[YK_PAYMENT_COLUMN_.testMode] === true ||
+      String(paymentRow[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true'
+    ) ? 'Успешно (тест)' : 'Успешно'
   };
 
   var channels = [
