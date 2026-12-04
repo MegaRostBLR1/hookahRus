@@ -360,6 +360,9 @@ function ykLocalizeNotificationStatus_(status) {
   if (value.indexOf('Отправка:') === 0) return value;
   if (value.indexOf('error:') === 0) return 'Ошибка: ' + value.slice('error:'.length).trim();
   if (value.indexOf('Ошибка:') === 0) return value;
+  if (value.indexOf('skipped: existing payment before seller webhook notifications') === 0) {
+    return 'Пропущено: платёж существовал до подключения уведомлений';
+  }
   if (value.indexOf('skipped:') === 0) return 'Пропущено: ' + value.slice('skipped:'.length).trim();
   if (value.indexOf('Пропущено:') === 0) return value;
   return value;
@@ -1422,6 +1425,8 @@ function ykFormatPaymentsSheet_(sheet) {
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.customerEmail + 1, 230);
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.providerStatus + 1, 190);
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.receiptEmailStatus + 1, 240);
+  sheet.setColumnWidth(YK_PAYMENT_COLUMN_.sellerTelegramStatus + 1, 250);
+  sheet.setColumnWidth(YK_PAYMENT_COLUMN_.sellerEmailStatus + 1, 250);
 
   sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
     .setWrap(true)
@@ -1537,7 +1542,10 @@ function ykMigratePaymentRegisterAndProtectStatus() {
   var config = ykGetConfig_();
   var sheet = ykGetPaymentsSheet_(config);
   ykFormatPaymentsSheet_(sheet);
-  Logger.log('Лист «Оплачен онлайн» обновлён: ручной статус удалён, системные статусы защищены.');
+  Logger.log(
+    'Лист «Оплачен онлайн» обновлён: служебные поля перенесены в скрытый лист, ' +
+    'столбцы удалены, статусы уведомлений локализованы, системные статусы защищены.'
+  );
 }
 
 /**
