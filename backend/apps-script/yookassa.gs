@@ -210,6 +210,7 @@ function ykCreatePayment_(request) {
     paymentRow[YK_PAYMENT_COLUMN_.cartItems] = ykBuildCartText_(cart);
     paymentRow[YK_PAYMENT_COLUMN_.statusToken] = statusToken;
     sheet.appendRow(paymentRow);
+    ykFormatPaymentsSheet_(sheet);
 
     return ykSendPayment_(
       config, sheet, sheet.getLastRow(), orderId, idempotenceKey,
@@ -495,7 +496,7 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
 
     if (String(row[YK_PAYMENT_COLUMN_.orderSyncStatus] || '') === 'saved') return;
 
-    var orderItems = ykGetPaymentOrderItems_(row, config);
+    var orderItems = ykGetPaymentOrderItems_(row);
     ykSavePaymentOrderToOrders_(config, row, orderItems, paidAt || row[YK_PAYMENT_COLUMN_.paidAt] || new Date());
 
     paymentSheet.getRange(
@@ -520,16 +521,15 @@ function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber
 
 
 /**
- * Uses the item snapshot captured when payment was created. For older payment
- * rows, rebuilds the snapshot only if current catalog prices still match the
- * amount actually charged; otherwise it refuses to write inaccurate details.
+ * Reads the already-parsed, human-readable product snapshot stored in the sheet.
  */
 function ykGetPaymentOrderItems_(paymentRow) {
   return ykParseOrderComposition_(String(paymentRow[YK_PAYMENT_COLUMN_.orderComposition] || ''));
 }
 function ykBuildOrderComposition_(items) {
   return items.map(function(item) {
-    return String(item.name) + ' [ID: ' + item.id + '] × ' + item.quantity +
+    var itemName = String(item.name).replace(/[\\r\\n]+/g, ' ').trim();
+    return itemName + ' [ID: ' + item.id + '] × ' + item.quantity +
       ' — ' + Number(item.unit_price).toFixed(2) + ' ₽/шт. = ' +
       Number(item.total).toFixed(2) + ' ₽';
   }).join('\n');
@@ -627,9 +627,12 @@ function ykFormatPaymentsSheet_(sheet) {
   sheet.getRange(1,1,1,YK_PAYMENT_HEADERS_.length).setWrap(true).setFontWeight('bold');
   var lastRow=sheet.getLastRow();if(lastRow<2)return;
   sheet.getRange(2,YK_PAYMENT_COLUMN_.createdAt+1,lastRow-1,1).setNumberFormat('dd.MM.yyyy HH:mm:ss');
-  sheet.getRange(2,YK_PAYMENT_COLUMN_.amount+1,lastRow-1,1).setNumberFormat('#,##0.00 "₽"');
+  sheet.getRange(2,YK_PAYMENT_COLUMN_.amount+1,lastRow-1,1).setNumberFormat('#,##0.00');
   sheet.getRange(2,YK_PAYMENT_COLUMN_.paidAt+1,lastRow-1,1).setNumberFormat('dd.MM.yyyy HH:mm:ss');
   sheet.getRange(2,YK_PAYMENT_COLUMN_.orderComposition+1,lastRow-1,1).setWrap(true);
+  if (typeof sheet.autoResizeRows === 'function') {
+    sheet.autoResizeRows(2, lastRow - 1);
+  }
 }
 
 /**
