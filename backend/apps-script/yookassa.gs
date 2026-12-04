@@ -366,31 +366,6 @@ function ykLocalizeNotificationStatus_(status) {
 }
 
 /**
- * Parses local and legacy notification markers for independent channel retries.
- */
-function ykShouldRetryReceiptEmail_(status) {
-  var value = String(status || '').trim();
-  if (value === 'sent' || value === 'Отправлено' ||
-      value.indexOf('skipped:') === 0 || value.indexOf('Пропущено:') === 0) {
-    return false;
-  }
-
-  var timestamp = '';
-  if (value.indexOf('sending:') === 0) {
-    timestamp = value.substring('sending:'.length);
-  } else if (value.indexOf('Отправка:') === 0) {
-    timestamp = value.substring('Отправка:'.length).trim();
-  }
-
-  if (timestamp) {
-    var startedAt = new Date(timestamp).getTime();
-    return !Number.isFinite(startedAt) || Date.now() - startedAt > 15 * 60 * 1000;
-  }
-
-  return true;
-}
-
-/**
  * Finds a payment row by the provider-generated payment ID.
  */
 function ykFindPaymentRowByPaymentId_(sheet, paymentId) {
