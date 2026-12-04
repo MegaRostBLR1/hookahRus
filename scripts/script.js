@@ -495,8 +495,14 @@
     }
 
     function clearPendingPayment() {
+      const hadPendingPayment = Boolean(pendingPaymentConfirmationUrl);
       pendingPaymentConfirmationUrl = '';
       pendingPaymentFingerprint = '';
+
+      if (hadPendingPayment) {
+        setFormStatus('', '');
+      }
+
       updateCheckoutMethodUI();
     }
 
