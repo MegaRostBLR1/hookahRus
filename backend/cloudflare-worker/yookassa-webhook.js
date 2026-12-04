@@ -222,7 +222,7 @@ async function forwardToAppsScript(appsScriptUrl, payload) {
     response = await fetch(redirectUrl.toString(), {
       method: "GET",
       headers: { "Cache-Control": "no-store" },
-      redirect: "error"
+      redirect: "manual"
     });
   }
 
