@@ -528,7 +528,7 @@ function ykGetPaymentOrderItems_(paymentRow) {
 }
 function ykBuildOrderComposition_(items) {
   return items.map(function(item) {
-    var itemName = String(item.name).replace(/[\\r\\n]+/g, ' ').trim();
+    var itemName = String(item.name).replace(/[\r\n]+/g, ' ').trim();
     return itemName + ' [ID: ' + item.id + '] × ' + item.quantity +
       ' — ' + Number(item.unit_price).toFixed(2) + ' ₽/шт. = ' +
       Number(item.total).toFixed(2) + ' ₽';
