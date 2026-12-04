@@ -138,6 +138,7 @@ function ykProcessWebhook_(request) {
 
   var config = ykGetConfig_();
   var sheet = ykGetPaymentsSheet_(config);
+  var metaSheet = ykGetPaymentMetaSheet_(config);
   var paymentRowNumber = ykFindPaymentRowByPaymentId_(sheet, paymentId);
 
   if (!paymentRowNumber) {
@@ -152,8 +153,8 @@ function ykProcessWebhook_(request) {
   var expectedRequestId = String(row[YK_PAYMENT_COLUMN_.requestId] || '');
   var expectedAmount = Number(row[YK_PAYMENT_COLUMN_.amount]);
   var expectedCurrency = String(row[YK_PAYMENT_COLUMN_.currency] || '');
-  var rowIsTestPayment = row[YK_PAYMENT_COLUMN_.testMode] === true ||
-    String(row[YK_PAYMENT_COLUMN_.testMode]).toLowerCase() === 'true';
+  var paymentMeta = ykGetPaymentMeta_(metaSheet, expectedOrderId);
+  var rowIsTestPayment = paymentMeta.testMode;
 
   if (!expectedOrderId || !expectedRequestId || !rowIsTestPayment) {
     throw new Error('Local payment record is incomplete or is not a test payment.');
@@ -189,12 +190,10 @@ function ykProcessWebhook_(request) {
     sheet.getRange(
       paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
     ).setValue('succeeded');
-    sheet.getRange(
-      paymentRowNumber, YK_PAYMENT_COLUMN_.paidAt + 1
-    ).setValue(paidAt);
-    sheet.getRange(
-      paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
-    ).clearContent();
+    ykSetPaymentMeta_(metaSheet, expectedOrderId, {
+      paidAt: paidAt,
+      lastError: ''
+    });
     ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
 
     // This function is idempotent: the order row is keyed by order/request ID,
@@ -215,12 +214,10 @@ function ykProcessWebhook_(request) {
     sheet.getRange(
       paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
     ).setValue('canceled');
-    sheet.getRange(
-      paymentRowNumber, YK_PAYMENT_COLUMN_.paidAt + 1
-    ).clearContent();
-    sheet.getRange(
-      paymentRowNumber, YK_PAYMENT_COLUMN_.lastError + 1
-    ).clearContent();
+    ykSetPaymentMeta_(metaSheet, expectedOrderId, {
+      paidAt: '',
+      lastError: ''
+    });
     ykSetPaymentStatusFormula_(sheet, paymentRowNumber);
 
     return {
@@ -490,7 +487,8 @@ function ykCreatePayment_(request) {
     var catalog = ykReadCatalog_(config);
     var calculated = ykCalculateAmount_(cart, catalog);
     var sheet = ykGetPaymentsSheet_(config);
-    var existing = ykFindPaymentByRequestId_(sheet, requestId);
+    var metaSheet = ykGetPaymentMetaSheet_(config);
+    var existing = ykFindPaymentByRequestId_(sheet, requestId, metaSheet);
 
     if (existing) {
       var sameOrder = existing.amount === calculated.amount &&
@@ -548,10 +546,15 @@ function ykCreatePayment_(request) {
     paymentRow[YK_PAYMENT_COLUMN_.orderId] = orderId;
     paymentRow[YK_PAYMENT_COLUMN_.requestId] = requestId;
     paymentRow[YK_PAYMENT_COLUMN_.idempotenceKey] = idempotenceKey;
-    paymentRow[YK_PAYMENT_COLUMN_.testMode] = true;
-    paymentRow[YK_PAYMENT_COLUMN_.cartItems] = ykBuildCartText_(cart);
     paymentRow[YK_PAYMENT_COLUMN_.statusToken] = statusToken;
     sheet.appendRow(paymentRow);
+    ykSetPaymentMeta_(metaSheet, orderId, {
+      testMode: true,
+      cartItems: ykBuildCartText_(cart),
+      paidAt: '',
+      lastError: '',
+      orderSyncStatus: ''
+    });
     ykFormatPaymentsSheet_(sheet);
 
     return ykSendPayment_(
@@ -600,15 +603,15 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
     row[YK_PAYMENT_COLUMN_.paymentId] = response.id;
     row[YK_PAYMENT_COLUMN_.providerStatus] = response.status || 'pending';
     row[YK_PAYMENT_COLUMN_.confirmationUrl] = response.confirmation.confirmation_url;
-    row[YK_PAYMENT_COLUMN_.paidAt] =
-      response.paid ? (response.captured_at || new Date()) : '';
-    row[YK_PAYMENT_COLUMN_.lastError] = '';
     sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).setValues([row]);
+    ykSetPaymentMeta_(ykGetPaymentMetaSheet_(config), orderId, {
+      paidAt: response.paid ? (response.captured_at || new Date()) : '',
+      lastError: ''
+    });
     ykSetPaymentStatusFormula_(sheet, rowNumber);
 
     if (response.status === 'succeeded' && response.paid === true) {
       var paidAt = response.captured_at || new Date();
-      sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.paidAt + 1).setValue(paidAt);
 
       try {
         ykSyncSuccessfulPaymentToOrders_(config, sheet, rowNumber, paidAt);
@@ -627,7 +630,11 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
     };
   } catch (error) {
     sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1).setValue('creation_failed');
-    sheet.getRange(rowNumber, YK_PAYMENT_COLUMN_.lastError + 1).setValue(String(error.message || error).slice(0, 500));
+    var paymentRow = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
+    ykSetPaymentMeta_(ykGetPaymentMetaSheet_(config), paymentRow[YK_PAYMENT_COLUMN_.orderId], {
+      lastError: String(error.message || error).slice(0, 500)
+    });
+    ykSetPaymentStatusFormula_(sheet, rowNumber);
     throw ykPublicError_('Платёжный сервис временно недоступен. Попробуйте позже.');
   }
 }
