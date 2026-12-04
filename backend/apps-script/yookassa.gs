@@ -11,7 +11,7 @@
 var YK_PAYMENT_HEADERS_ = [
   "Дата создания","Состав заказа","Сумма","Валюта","Статус платежа",
   "Имя клиента","Телефон клиента","Адрес клиента","Комментарий клиента","Email клиента",
-  "Ручной статус","ID заказа","ID запроса клиента","Ключ защиты от повторов","ID платежа",
+  "ID заказа","ID запроса клиента","Ключ защиты от повторов","ID платежа",
   "Ссылка на оплату","Дата оплаты","Тестовый режим","Состав корзины (ID × количество)",
   "Токен проверки статуса","Последняя ошибка","Статус переноса в «Заявка»",
   "Статус ЮKassa (служебный)","Статус письма об оплате",
@@ -19,10 +19,10 @@ var YK_PAYMENT_HEADERS_ = [
 ];
 var YK_PAYMENT_COLUMN_ = {
   createdAt:0,orderComposition:1,amount:2,currency:3,status:4,customerName:5,
-  customerPhone:6,customerAddress:7,customerComment:8,customerEmail:9,manualStatus:10,
-  orderId:11,requestId:12,idempotenceKey:13,paymentId:14,confirmationUrl:15,
-  paidAt:16,testMode:17,cartItems:18,statusToken:19,lastError:20,orderSyncStatus:21,
-  providerStatus:22,receiptEmailStatus:23,sellerTelegramStatus:24,sellerEmailStatus:25
+  customerPhone:6,customerAddress:7,customerComment:8,customerEmail:9,
+  orderId:10,requestId:11,idempotenceKey:12,paymentId:13,confirmationUrl:14,
+  paidAt:15,testMode:16,cartItems:17,statusToken:18,lastError:19,orderSyncStatus:20,
+  providerStatus:21,receiptEmailStatus:22,sellerTelegramStatus:23,sellerEmailStatus:24
 };
 
 var YK_PAYMENT_PREVIOUS_HEADERS_ = [
@@ -1102,16 +1102,14 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
     var providerStatus = String(read(record, 'Статус ЮKassa (служебный)') || '')
       .trim()
       .toLowerCase();
-    var manualStatus = String(read(record, 'Ручной статус') || '').trim();
-    var manualValues = ['оплачен', 'ошибка оплаты', 'не оплачен'];
 
+    // Older rows may contain a manually overridden display label. Never treat
+    // localized labels as proof of payment when the provider status is absent.
     if (!providerStatus) {
-      if (manualValues.indexOf(displayStatus) !== -1) {
-        if (!manualStatus) manualStatus = displayStatus;
-        providerStatus = 'pending';
-      } else {
-        providerStatus = displayStatus || 'pending';
-      }
+      var legacyDisplayLabels = ['оплачен', 'ошибка оплаты', 'не оплачен'];
+      providerStatus = legacyDisplayLabels.indexOf(displayStatus) !== -1
+        ? 'pending'
+        : displayStatus || 'pending';
     }
 
     var email = String(read(record, 'Email клиента') || '').trim();
@@ -1132,7 +1130,6 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
     row[YK_PAYMENT_COLUMN_.customerAddress] = read(record, 'Адрес клиента');
     row[YK_PAYMENT_COLUMN_.customerComment] = read(record, 'Комментарий клиента');
     row[YK_PAYMENT_COLUMN_.customerEmail] = email;
-    row[YK_PAYMENT_COLUMN_.manualStatus] = manualStatus;
     row[YK_PAYMENT_COLUMN_.providerStatus] = providerStatus;
     row[YK_PAYMENT_COLUMN_.orderId] = read(record, 'ID заказа');
     row[YK_PAYMENT_COLUMN_.requestId] = read(record, 'ID запроса клиента');
@@ -1174,12 +1171,27 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
   });
 
   var output = [YK_PAYMENT_HEADERS_].concat(migratedRows);
+  if (sheet.getMaxColumns() < YK_PAYMENT_HEADERS_.length) {
+    sheet.insertColumnsAfter(
+      sheet.getMaxColumns(),
+      YK_PAYMENT_HEADERS_.length - sheet.getMaxColumns()
+    );
+  }
   sheet.getRange(1, 1, output.length, YK_PAYMENT_HEADERS_.length).setValues(output);
+
+  // The removed legacy column is now outside the canonical schema.
+  if (lastColumn > YK_PAYMENT_HEADERS_.length) {
+    sheet.deleteColumns(
+      YK_PAYMENT_HEADERS_.length + 1,
+      lastColumn - YK_PAYMENT_HEADERS_.length
+    );
+  }
+
   ykFormatPaymentsSheet_(sheet);
 }
 /**
- * Builds a locale-aware formula: the user-facing status is derived from the
- * verified YooKassa state unless a manual override is selected.
+ * Builds a locale-aware formula from the verified YooKassa status only.
+ * Manual overrides are not supported.
  */
 function ykBuildPaymentStatusFormula_(sheet) {
   var locale = String(sheet.getParent().getSpreadsheetLocale() || 'en_US').toLowerCase();
@@ -1187,15 +1199,13 @@ function ykBuildPaymentStatusFormula_(sheet) {
     ? ';'
     : ',';
 
-  return '=IF(COUNTA(RC[6]' + separator + 'RC[18])=0' + separator +
+  return '=IF(RC[17]=""' + separator +
     '""' + separator +
-    'IF(RC[6]<>""' + separator +
-      'RC[6]' + separator +
-      'IF(RC[18]="succeeded"' + separator +
-        '"оплачен"' + separator +
-        'IF(RC[18]="creation_failed"' + separator +
-          '"ошибка оплаты"' + separator +
-          '"не оплачен"))))';
+    'IF(RC[17]="succeeded"' + separator +
+      '"оплачен"' + separator +
+      'IF(RC[17]="creation_failed"' + separator +
+        '"ошибка оплаты"' + separator +
+        '"не оплачен")))';
 }
 
 function ykSetPaymentStatusFormula_(sheet, rowNumber) {
@@ -1210,7 +1220,6 @@ function ykFormatPaymentsSheet_(sheet) {
     sheet.setColumnWidth(index + 1, width);
   });
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.customerEmail + 1, 230);
-  sheet.setColumnWidth(YK_PAYMENT_COLUMN_.manualStatus + 1, 180);
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.providerStatus + 1, 190);
   sheet.setColumnWidth(YK_PAYMENT_COLUMN_.receiptEmailStatus + 1, 240);
 
@@ -1218,16 +1227,16 @@ function ykFormatPaymentsSheet_(sheet) {
     .setWrap(true)
     .setFontWeight('bold');
 
-  sheet.getRange(1, YK_PAYMENT_COLUMN_.manualStatus + 1)
+  sheet.getRange(1, YK_PAYMENT_COLUMN_.status + 1)
     .setNote(
-      'Выберите ручной статус из списка. Оставьте ячейку пустой, чтобы отображался ' +
-      'автоматический статус ЮKassa. Ручная корректировка меняет только отображение ' +
-      'в этом журнале и не подтверждает оплату для переноса заказа в лист «Заявка».'
+      'Статус формируется автоматически по подтверждённому статусу YooKassa. ' +
+      'Ручное редактирование защищено.'
     );
 
   var lastRow = sheet.getLastRow();
   if (lastRow < 2) {
     sheet.hideColumns(YK_PAYMENT_COLUMN_.providerStatus + 1);
+    ykProtectPaymentSystemColumns_(sheet);
     return;
   }
 
@@ -1239,18 +1248,6 @@ function ykFormatPaymentsSheet_(sheet) {
     .setNumberFormat('dd.MM.yyyy HH:mm:ss');
   sheet.getRange(2, YK_PAYMENT_COLUMN_.orderComposition + 1, lastRow - 1, 1)
     .setWrap(true);
-
-  var manualStatusRange = sheet.getRange(
-    2,
-    YK_PAYMENT_COLUMN_.manualStatus + 1,
-    lastRow - 1,
-    1
-  );
-  var statusValidation = SpreadsheetApp.newDataValidation()
-    .requireValueInList(['оплачен', 'ошибка оплаты', 'не оплачен'], true)
-    .setAllowInvalid(false)
-    .build();
-  manualStatusRange.setDataValidation(statusValidation);
 
   var statusFormulas = [];
   for (var row = 2; row <= lastRow; row += 1) {
@@ -1264,10 +1261,88 @@ function ykFormatPaymentsSheet_(sheet) {
   ).setFormulasR1C1(statusFormulas);
 
   sheet.hideColumns(YK_PAYMENT_COLUMN_.providerStatus + 1);
+  ykProtectPaymentSystemColumns_(sheet);
 
   if (typeof sheet.autoResizeRows === 'function') {
     sheet.autoResizeRows(2, lastRow - 1);
   }
+}
+
+/**
+ * Protects the visible payment status and its hidden provider source.
+ * The spreadsheet owner retains access; other editors cannot overwrite them.
+ */
+function ykProtectPaymentSystemColumns_(sheet) {
+  var maxRows = sheet.getMaxRows();
+  if (maxRows < 2) return;
+
+  var currentUserEmail = Session.getEffectiveUser().getEmail();
+  var columns = [
+    {
+      column: YK_PAYMENT_COLUMN_.status + 1,
+      description: 'Автоматический статус платежа — только для чтения'
+    },
+    {
+      column: YK_PAYMENT_COLUMN_.providerStatus + 1,
+      description: 'Служебный статус YooKassa — только для записи Apps Script'
+    }
+  ];
+  var protections = sheet.getProtections(SpreadsheetApp.ProtectionType.RANGE);
+
+  columns.forEach(function(item) {
+    var protectedRange = sheet.getRange(2, item.column, maxRows - 1, 1);
+    var protection = null;
+
+    for (var i = 0; i < protections.length; i += 1) {
+      var range = protections[i].getRange();
+      if (range.getColumn() === item.column && range.getNumColumns() === 1) {
+        protection = protections[i];
+        break;
+      }
+    }
+
+    if (protection) {
+      protection.setRange(protectedRange);
+    } else {
+      protection = protectedRange.protect();
+      protections.push(protection);
+    }
+
+    protection.setDescription(item.description);
+    protection.setWarningOnly(false);
+
+    if (currentUserEmail) {
+      var editorsToRemove = protection.getEditors()
+        .map(function(editor) { return editor.getEmail(); })
+        .filter(function(email) { return email && email !== currentUserEmail; });
+
+      if (editorsToRemove.length) {
+        protection.removeEditors(editorsToRemove);
+      }
+
+      var remainingEditors = protection.getEditors().map(function(editor) {
+        return editor.getEmail();
+      });
+      if (remainingEditors.indexOf(currentUserEmail) === -1) {
+        protection.addEditor(currentUserEmail);
+      }
+    }
+
+    if (protection.canDomainEdit()) {
+      protection.setDomainEdit(false);
+    }
+  });
+}
+
+/**
+ * Run once manually after updating this file to migrate the payment register.
+ * It removes the legacy manual-status column and protects both system statuses.
+ */
+function ykMigratePaymentRegisterAndProtectStatus() {
+  var config = ykGetConfig_();
+  var sheet = ykGetPaymentsSheet_(config);
+  ykFormatPaymentsSheet_(sheet);
+  Logger.log('Лист «Оплачен онлайн» обновлён: ручной статус удалён, системные статусы защищены.');
 }
 
 /**
