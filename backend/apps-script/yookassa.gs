@@ -853,7 +853,7 @@ function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
 
 
 /**
- * Returns whether a payment receipt needs to be sent or retried.
+ * Returns whether an email or owner notification needs to be sent or retried.
  * If an execution stops while sending, the marker becomes retryable after 15 min.
  */
 function ykShouldRetryReceiptEmail_(status) {
@@ -1144,8 +1144,32 @@ function ykMigratePaymentSheet_(sheet, oldHeaders, config) {
     row[YK_PAYMENT_COLUMN_.cartItems] = ykBuildCartText_(cart);
     row[YK_PAYMENT_COLUMN_.statusToken] = read(record, 'Токен проверки статуса');
     row[YK_PAYMENT_COLUMN_.lastError] = read(record, 'Последняя ошибка');
-    row[YK_PAYMENT_COLUMN_.orderSyncStatus] = read(record, 'Статус переноса в «Заявка»');
+
+    var previousOrderSyncStatus = String(
+      read(record, 'Статус переноса в «Заявка»') || ''
+    );
+    row[YK_PAYMENT_COLUMN_.orderSyncStatus] = previousOrderSyncStatus;
     row[YK_PAYMENT_COLUMN_.receiptEmailStatus] = receiptStatus;
+    row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] = String(
+      read(record, 'Статус уведомления Telegram') || ''
+    );
+    row[YK_PAYMENT_COLUMN_.sellerEmailStatus] = String(
+      read(record, 'Статус уведомления Email') || ''
+    );
+
+    // Do not broadcast old, already-synced payments to the owner when the
+    // 24-column register is upgraded to the new webhook notification schema.
+    if (providerStatus === 'succeeded' && previousOrderSyncStatus === 'saved') {
+      if (!row[YK_PAYMENT_COLUMN_.sellerTelegramStatus]) {
+        row[YK_PAYMENT_COLUMN_.sellerTelegramStatus] =
+          'skipped: existing payment before seller webhook notifications';
+      }
+      if (!row[YK_PAYMENT_COLUMN_.sellerEmailStatus]) {
+        row[YK_PAYMENT_COLUMN_.sellerEmailStatus] =
+          'skipped: existing payment before seller webhook notifications';
+      }
+    }
+
     return row;
   });
 
