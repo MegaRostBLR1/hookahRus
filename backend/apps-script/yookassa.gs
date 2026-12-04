@@ -383,13 +383,16 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
       }
     } else if (row[YK_PAYMENT_COLUMN_.paymentId] &&
                status === 'succeeded' &&
-               String(row[YK_PAYMENT_COLUMN_.orderSyncStatus] || '') !== 'saved') {
+               (String(row[YK_PAYMENT_COLUMN_.orderSyncStatus] || '') !== 'saved' ||
+                ykShouldRetryReceiptEmail_(
+                  String(row[YK_PAYMENT_COLUMN_.receiptEmailStatus] || '')
+                ))) {
       try {
         ykSyncSuccessfulPaymentToOrders_(
           config, sheet, i + 1, row[YK_PAYMENT_COLUMN_.paidAt] || new Date()
         );
       } catch (error) {
-        console.error('YooKassa successful order sync failed:', error);
+        console.error('YooKassa successful order sync/receipt retry failed:', error);
       }
     }
 
