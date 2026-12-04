@@ -12,7 +12,8 @@ var YK_PAYMENT_HEADERS_ = [
   'Order ID', 'Created At', 'Client Request ID', 'Idempotence Key',
   'Payment ID', 'Amount', 'Currency', 'Payment Status', 'Confirmation URL',
   'Paid At', 'Test Mode', 'Cart JSON', 'Status Token', 'Customer Name',
-  'Customer Phone', 'Customer Address', 'Customer Comment', 'Last Error'
+  'Customer Phone', 'Customer Address', 'Customer Comment', 'Last Error',
+  'Order Items JSON', 'Order Sheet Sync Status'
 ];
 
 function ykRoutePost_(e) {
@@ -165,6 +166,8 @@ function ykCreatePayment_(request) {
       safeSheetText_(customer.phone),
       safeSheetText_(customer.address),
       safeSheetText_(customer.comment),
+      '',
+      JSON.stringify(calculated.items),
       ''
     ]);
 
@@ -218,6 +221,17 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
     row[17] = '';
     sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).setValues([row]);
 
+    if (response.status === 'succeeded' && response.paid === true) {
+      var paidAt = response.captured_at || new Date();
+      sheet.getRange(rowNumber, 10).setValue(paidAt);
+
+      try {
+        ykSyncSuccessfulPaymentToOrders_(config, sheet, rowNumber, paidAt);
+      } catch (syncError) {
+        console.error('Unable to mirror immediately paid YooKassa order:', syncError);
+      }
+    }
+
     return {
       order_id: orderId,
       payment_id: response.id,
@@ -266,15 +280,25 @@ function ykReconcilePendingPayments_() {
   for (var i = values.length - 1; i >= 1 && checked < 20; i -= 1) {
     var paymentId = String(values[i][4] || '');
     var status = String(values[i][7] || '');
-    if (!paymentId || (status !== 'pending' && status !== 'waiting_for_capture')) {
+    var syncStatus = String(values[i][19] || '');
+    var needsOrderSync = status === 'succeeded' && syncStatus !== 'saved';
+    var needsStatusRefresh = status === 'pending' || status === 'waiting_for_capture';
+
+    if (!paymentId || (!needsOrderSync && !needsStatusRefresh)) {
       continue;
     }
 
     checked += 1;
     try {
-      ykRefreshPaymentStatus_(config, sheet, i + 1, String(values[i][0]));
+      if (needsOrderSync) {
+        ykSyncSuccessfulPaymentToOrders_(
+          config, sheet, i + 1, values[i][9] || new Date()
+        );
+      } else {
+        ykRefreshPaymentStatus_(config, sheet, i + 1, String(values[i][0]));
+      }
     } catch (error) {
-      console.error('YooKassa status check failed for ' + paymentId + ':', error);
+      console.error('YooKassa status/sync check failed for ' + paymentId + ':', error);
       sheet.getRange(i + 1, 18)
         .setValue(safeSheetText_(String(error.message || error).slice(0, 500)));
     }
@@ -322,6 +346,15 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
       } catch (error) {
         console.error('YooKassa public status refresh failed:', error);
       }
+    } else if (values[i][4] && status === 'succeeded' &&
+               String(values[i][19] || '') !== 'saved') {
+      try {
+        ykSyncSuccessfulPaymentToOrders_(
+          config, sheet, i + 1, values[i][9] || new Date()
+        );
+      } catch (error) {
+        console.error('YooKassa successful order sync failed:', error);
+      }
     }
 
     var current = sheet.getRange(i + 1, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
@@ -350,7 +383,14 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
   var paymentId = String(row[4] || '');
   var currentStatus = String(row[7] || 'pending');
 
-  if (!paymentId || currentStatus === 'succeeded' || currentStatus === 'canceled') {
+  if (!paymentId || currentStatus === 'canceled') {
+    return currentStatus;
+  }
+
+  if (currentStatus === 'succeeded') {
+    ykSyncSuccessfulPaymentToOrders_(
+      config, sheet, rowNumber, row[9] || new Date()
+    );
     return currentStatus;
   }
 
@@ -372,7 +412,10 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
   var nextStatus = currentStatus;
   if (payment.status === 'succeeded' && payment.paid === true) {
     nextStatus = 'succeeded';
-    sheet.getRange(rowNumber, 10).setValue(payment.captured_at || new Date());
+    var paidAt = payment.captured_at || new Date();
+
+    ykSyncSuccessfulPaymentToOrders_(config, sheet, rowNumber, paidAt);
+    sheet.getRange(rowNumber, 10).setValue(paidAt);
   } else if (payment.status === 'canceled') {
     nextStatus = 'canceled';
     sheet.getRange(rowNumber, 10).clearContent();
@@ -389,6 +432,266 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
   sheet.getRange(rowNumber, 18).clearContent();
   return nextStatus;
 }
+
+
+/**
+ * Copies a verified successful YooKassa payment into the regular Orders sheet.
+ * The script lock prevents duplicate rows when the status endpoint and trigger
+ * reconcile the same payment concurrently.
+ */
+function ykSyncSuccessfulPaymentToOrders_(config, paymentSheet, paymentRowNumber, paidAt) {
+  var lock = LockService.getScriptLock();
+  var acquiredLock = false;
+
+  if (!lock.hasLock()) {
+    lock.waitLock(15000);
+    acquiredLock = true;
+  }
+
+  try {
+    var row = paymentSheet.getRange(
+      paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+    ).getValues()[0];
+
+    if (String(row[19] || '') === 'saved') return;
+
+    var orderItems = ykGetPaymentOrderItems_(row, config);
+    ykSavePaymentOrderToOrders_(config, row, orderItems, paidAt || row[9] || new Date());
+
+    paymentSheet.getRange(paymentRowNumber, 20).setValue('saved');
+    paymentSheet.getRange(paymentRowNumber, 18).clearContent();
+  } catch (error) {
+    try {
+      paymentSheet.getRange(paymentRowNumber, 20)
+        .setValue('error: ' + String(error.message || error).slice(0, 400));
+    } catch (writeError) {
+      console.error('Unable to record YooKassa order sync error:', writeError);
+    }
+    throw error;
+  } finally {
+    if (acquiredLock) lock.releaseLock();
+  }
+}
+
+
+/**
+ * Uses the item snapshot captured when payment was created. For older payment
+ * rows, rebuilds the snapshot only if current catalog prices still match the
+ * amount actually charged; otherwise it refuses to write inaccurate details.
+ */
+function ykGetPaymentOrderItems_(paymentRow, config) {
+  var rawSnapshot = String(paymentRow[18] || '').trim();
+  var items;
+
+  if (rawSnapshot) {
+    items = JSON.parse(rawSnapshot);
+  } else {
+    var cart = JSON.parse(String(paymentRow[11] || '[]'));
+    var catalog = ykReadCatalog_(config);
+    var calculated = ykCalculateAmount_(cart, catalog);
+
+    if (Number(calculated.amount).toFixed(2) !== Number(paymentRow[5]).toFixed(2)) {
+      throw new Error(
+        'Нельзя безопасно восстановить состав старого заказа: цены каталога изменились.'
+      );
+    }
+
+    items = calculated.items;
+  }
+
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('В платёжной записи отсутствует состав заказа.');
+  }
+
+  var normalized = items.map(function(item) {
+    var quantity = Number(item && item.quantity);
+    var unitPrice = Number(item && item.unit_price);
+    var total = Number(item && item.total);
+    var name = String(item && item.name || '').trim();
+    var id = String(item && item.id || '').trim();
+
+    if (!id || !name || !Number.isInteger(quantity) || quantity < 1 ||
+        !Number.isFinite(unitPrice) || unitPrice < 0 ||
+        !Number.isFinite(total) || total < 0) {
+      throw new Error('Снимок состава заказа повреждён.');
+    }
+
+    return {
+      id: id,
+      name: name,
+      quantity: quantity,
+      unit_price: unitPrice,
+      total: total
+    };
+  });
+
+  var totalCents = normalized.reduce(function(sum, item) {
+    return sum + Math.round(item.total * 100);
+  }, 0);
+  var expectedCents = Math.round(Number(paymentRow[5]) * 100);
+
+  if (totalCents !== expectedCents) {
+    throw new Error('Сумма состава заказа не совпадает с подтверждённой суммой платежа.');
+  }
+
+  return normalized;
+}
+
+
+/**
+ * Creates or updates exactly one row in the regular Orders sheet.
+ * Existing columns and the hidden request-id column are preserved.
+ */
+function ykSavePaymentOrderToOrders_(config, paymentRow, items, paidAt) {
+  if (typeof CONFIG === 'undefined' || !CONFIG.ORDER_HEADERS ||
+      typeof safeSheetText_ !== 'function' || typeof formatRubles_ !== 'function') {
+    throw new Error('Не загружены функции основного модуля заказов.');
+  }
+
+  var spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
+  var sheet = spreadsheet.getSheetByName(CONFIG.ORDERS_SHEET_NAME);
+
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(CONFIG.ORDERS_SHEET_NAME);
+    sheet.getRange(1, 1, 1, CONFIG.ORDER_HEADERS.length)
+      .setValues([CONFIG.ORDER_HEADERS]);
+    sheet.setFrozenRows(1);
+  }
+
+  var baseHeaders = sheet.getRange(1, 1, 1, CONFIG.ORDER_HEADERS.length)
+    .getDisplayValues()[0]
+    .map(function(value) { return String(value).trim(); });
+
+  var validBaseHeaders = CONFIG.ORDER_HEADERS.every(function(header, index) {
+    return baseHeaders[index] === header;
+  });
+
+  if (!validBaseHeaders) {
+    throw new Error('Структура листа "Заказы" не соответствует ожидаемой.');
+  }
+
+  var headerWidth = Math.max(sheet.getLastColumn(), CONFIG.ORDER_HEADERS.length);
+  var headers = sheet.getRange(1, 1, 1, headerWidth)
+    .getDisplayValues()[0]
+    .map(function(value) { return String(value).trim(); });
+
+  function ensureHeaderColumn(header) {
+    var existingIndex = headers.indexOf(header);
+    if (existingIndex !== -1) return existingIndex + 1;
+
+    var column = Math.max(sheet.getLastColumn(), headers.length) + 1;
+    sheet.getRange(1, column).setValue(header);
+    headers[column - 1] = header;
+    return column;
+  }
+
+  var requestIdColumn = ensureHeaderColumn(CONFIG.ORDER_REQUEST_ID_HEADER);
+  var paymentColumns = {
+    paidAt: ensureHeaderColumn('Дата оплаты')
+  };
+
+  ensureHeaderColumn('Способ оплаты');
+  ensureHeaderColumn('Статус оплаты');
+  ensureHeaderColumn('ID платежа');
+  ensureHeaderColumn('Валюта');
+  ensureHeaderColumn('Режим оплаты');
+
+  try {
+    sheet.hideColumns(requestIdColumn);
+  } catch (error) {
+    console.warn('Не удалось скрыть служебную колонку ID запроса.');
+  }
+
+  var orderId = String(paymentRow[0] || '').trim();
+  var requestId = String(paymentRow[2] || '').trim();
+  var paymentId = String(paymentRow[4] || '').trim();
+  var amount = Number(paymentRow[5]);
+  var currency = String(paymentRow[6] || '').trim();
+  var isTestPayment = paymentRow[10] === true || String(paymentRow[10]).toLowerCase() === 'true';
+
+  if (!orderId || !requestId || !paymentId || !Number.isFinite(amount) || amount <= 0) {
+    throw new Error('В платёжной записи не хватает обязательных данных заказа.');
+  }
+
+  var itemsText = items.map(function(item) {
+    return item.name + ' × ' + item.quantity + ' = ' + formatRubles_(item.total);
+  }).join('\\n');
+  var quantities = items.map(function(item) { return item.quantity; }).join(', ');
+  var createdAt = paymentRow[1] instanceof Date ? paymentRow[1] : new Date(paymentRow[1]);
+  var paymentDate = paidAt instanceof Date ? paidAt : new Date(paidAt);
+  var outputRow = new Array(headers.length).fill('');
+  var lastRow = sheet.getLastRow();
+  var targetRow = 0;
+  var orderIdColumn = headers.indexOf('ID заказа') + 1;
+
+  if (lastRow >= 2) {
+    var orderMatch = sheet.getRange(2, orderIdColumn, lastRow - 1, 1)
+      .createTextFinder(orderId)
+      .matchCase(true)
+      .matchEntireCell(true)
+      .findNext();
+
+    if (orderMatch) targetRow = orderMatch.getRow();
+
+    if (!targetRow) {
+      var requestMatch = sheet.getRange(2, requestIdColumn, lastRow - 1, 1)
+        .createTextFinder(requestId)
+        .matchCase(true)
+        .matchEntireCell(true)
+        .findNext();
+
+      if (requestMatch) {
+        var existingId = String(
+          sheet.getRange(requestMatch.getRow(), orderIdColumn).getDisplayValue() || ''
+        ).trim();
+
+        if (existingId && existingId !== orderId) {
+          throw new Error('ID запроса уже связан с другим заказом в листе "Заказы".');
+        }
+
+        targetRow = requestMatch.getRow();
+      }
+    }
+  }
+
+  if (targetRow) {
+    outputRow = sheet.getRange(targetRow, 1, 1, headers.length).getValues()[0];
+  } else {
+    targetRow = lastRow + 1;
+  }
+
+  var valuesByHeader = {
+    'Дата': createdAt,
+    'ID заказа': orderId,
+    'Товары': safeSheetText_(itemsText),
+    'Количество': safeSheetText_(quantities),
+    'Сумма, RUB': amount,
+    'Имя': safeSheetText_(paymentRow[13]),
+    'Телефон': safeSheetText_(paymentRow[14]),
+    'Адрес': safeSheetText_(paymentRow[15]),
+    'Комментарий': safeSheetText_(paymentRow[16]),
+    'Статус заказа': isTestPayment ? 'Тестовая оплата успешна' : 'Оплачен',
+    'Способ оплаты': 'Онлайн',
+    'Статус оплаты': isTestPayment ? 'Успешно (тест)' : 'Успешно',
+    'ID платежа': paymentId,
+    'Дата оплаты': paymentDate,
+    'Валюта': currency,
+    'Режим оплаты': isTestPayment ? 'Тестовый' : 'Боевой'
+  };
+
+  Object.keys(valuesByHeader).forEach(function(header) {
+    var column = headers.indexOf(header);
+    if (column === -1) throw new Error('Не удалось создать колонку "' + header + '".');
+    outputRow[column] = valuesByHeader[header];
+  });
+
+  outputRow[requestIdColumn - 1] = requestId;
+  sheet.getRange(targetRow, 1, 1, headers.length).setValues([outputRow]);
+  sheet.getRange(targetRow, 5).setNumberFormat('#,##0.00 "₽"');
+  sheet.getRange(targetRow, paymentColumns.paidAt).setNumberFormat('dd.MM.yyyy HH:mm:ss');
+  SpreadsheetApp.flush();
+}
+
 
 function ykGetConfig_() {
   var properties = PropertiesService.getScriptProperties();
@@ -556,6 +859,7 @@ function ykValidateCart_(items) {
 
 function ykCalculateAmount_(cart, catalog) {
   var totalCents = 0;
+  var items = [];
 
   cart.forEach(function(item) {
     var product = catalog[item.id];
@@ -563,14 +867,27 @@ function ykCalculateAmount_(cart, catalog) {
       throw ykPublicError_('Один из товаров недоступен. Обновите каталог.');
     }
 
-    totalCents += Math.round(product.price * 100) * item.quantity;
+    var unitPriceCents = Math.round(product.price * 100);
+    var lineTotalCents = unitPriceCents * item.quantity;
+    totalCents += lineTotalCents;
+
+    items.push({
+      id: item.id,
+      name: product.name,
+      quantity: item.quantity,
+      unit_price: (unitPriceCents / 100).toFixed(2),
+      total: (lineTotalCents / 100).toFixed(2)
+    });
   });
 
   if (!Number.isSafeInteger(totalCents) || totalCents <= 0) {
     throw ykPublicError_('Не удалось рассчитать сумму заказа.');
   }
 
-  return { amount: (totalCents / 100).toFixed(2) };
+  return {
+    amount: (totalCents / 100).toFixed(2),
+    items: items
+  };
 }
 
 function ykGetPaymentsSheet_(config) {
@@ -586,17 +903,32 @@ function ykGetPaymentsSheet_(config) {
   }
 
   if (sheet.getLastRow() > 0) {
-    var headers = sheet.getRange(1, 1, 1, YK_PAYMENT_HEADERS_.length)
+    var legacyHeaderCount = 18;
+    var headers = sheet.getRange(1, 1, 1, legacyHeaderCount)
       .getDisplayValues()[0]
       .map(function(value) { return String(value).trim(); });
 
-    var valid = YK_PAYMENT_HEADERS_.every(function(header, index) {
+    var valid = YK_PAYMENT_HEADERS_.slice(0, legacyHeaderCount).every(function(header, index) {
       return headers[index] === header;
     });
 
     if (!valid) {
       throw new Error('Структура листа "' + config.paymentsSheetName + '" не соответствует ожидаемой.');
     }
+
+    YK_PAYMENT_HEADERS_.slice(legacyHeaderCount).forEach(function(header, index) {
+      var column = legacyHeaderCount + index + 1;
+      var currentHeader = String(sheet.getRange(1, column).getDisplayValue() || '').trim();
+
+      if (currentHeader && currentHeader !== header) {
+        throw new Error('Неожиданный заголовок в колонке ' + column +
+          ' листа "' + config.paymentsSheetName + '".');
+      }
+
+      if (!currentHeader) {
+        sheet.getRange(1, column).setValue(header);
+      }
+    });
   }
 
   return sheet;
@@ -622,7 +954,9 @@ function ykFindPaymentByRequestId_(sheet, requestId) {
       customerName: String(values[i][13]),
       customerPhone: String(values[i][14]),
       customerAddress: String(values[i][15]),
-      customerComment: String(values[i][16])
+      customerComment: String(values[i][16]),
+      orderItemsJson: String(values[i][18] || ''),
+      orderSyncStatus: String(values[i][19] || '')
     };
   }
 
