@@ -1457,27 +1457,12 @@ section {
   font-size: 0.9rem;
 }
 
-.order-form__status.is-success {
-  color: var(--success);
+.order-form__status:empty {
+  display: none;
 }
 
 .order-form__status.is-error {
   color: var(--error);
-}
-
-.order-form__test-notice {
-  margin: 0 0 var(--space-sm);
-  padding: 12px 14px;
-  border: 1px solid rgba(226, 178, 92, 0.35);
-  border-radius: 10px;
-  background: rgba(226, 178, 92, 0.08);
-  color: var(--text-muted);
-  font-size: 0.85rem;
-  line-height: 1.5;
-}
-
-.order-form__test-notice[hidden] {
-  display: none;
 }
 
 .payment-result[hidden] {
