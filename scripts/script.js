@@ -491,7 +491,7 @@
 
       if (orderSubmit) {
         orderSubmit.textContent = isOnlinePaymentSelected
-          ? 'Сформировать платёж'
+          ? (pendingPaymentConfirmationUrl ? 'Платёж сформирован' : 'Сформировать платёж')
           : 'Отправить заявку';
       }
     }
