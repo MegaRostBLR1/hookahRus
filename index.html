@@ -469,6 +469,35 @@
     </div>
 </div>
 
+<div class="order-payment-popup" id="orderPaymentPopup" hidden>
+    <div class="order-payment-popup__backdrop" data-order-payment-popup-close></div>
+    <section
+        class="order-payment-popup__dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="orderPaymentPopupTitle"
+        aria-describedby="orderPaymentPopupDescription"
+    >
+        <button
+            class="order-payment-popup__close"
+            id="orderPaymentPopupClose"
+            type="button"
+            aria-label="Закрыть окно оплаты"
+        >&times;</button>
+        <h2 class="order-payment-popup__title" id="orderPaymentPopupTitle">Платёж сформирован</h2>
+        <p class="order-payment-popup__message" id="orderPaymentPopupDescription">
+            Заказ готов к оплате. Нажмите кнопку ниже, чтобы открыть защищённую страницу YooKassa в новой вкладке.
+        </p>
+        <a
+            class="btn btn-primary btn-full order-payment-popup__link"
+            id="orderPaymentOpenLink"
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer"
+        >К оплате</a>
+    </section>
+</div>
+
 <script src="scripts/script.js"></script>
 </body>
 </html>
