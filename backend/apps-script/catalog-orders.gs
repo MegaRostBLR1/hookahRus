@@ -484,6 +484,10 @@ function buildOrderNotificationMessage(order) {
   const lines = [];
 
   lines.push(
+    'Тип заказа: ' + (order.orderType || 'Заявка')
+  );
+
+  lines.push(
     '🛒 Новый заказ ' + order.orderId
   );
 
@@ -620,7 +624,7 @@ function sendEmailNotification(order) {
   }
 
   const subject =
-    'Новый заказ ' + order.orderId;
+    '[' + (order.orderType || 'Заявка') + '] Новый заказ ' + order.orderId;
 
   const body =
     buildOrderNotificationMessage(order);
@@ -1038,6 +1042,8 @@ function buildOrder(payload, catalog) {
   }
 
   return {
+    orderType: 'Заявка',
+
     orderId: generateOrderId(),
 
     createdAt: new Date(),

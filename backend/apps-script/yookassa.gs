@@ -896,6 +896,7 @@ function ykProcessSuccessfulPayment_(config, paymentSheet, paymentRowNumber, pai
 function ykSendSellerOrderNotifications_(paymentSheet, paymentRowNumber,
                                          paymentRow, items, paidAt, paymentMeta) {
   var order = {
+    orderType: 'Оплата онлайн',
     orderId: String(paymentRow[YK_PAYMENT_COLUMN_.orderId] || ''),
     createdAt: paymentRow[YK_PAYMENT_COLUMN_.createdAt] || new Date(),
     items: items.map(function(item) {
@@ -1020,6 +1021,7 @@ function ykBuildPaymentReceiptEmail_(paymentRow, items, paidAt) {
     '',
     'Оплата вашего заказа прошла успешно.',
     '',
+    'Тип заказа: Оплата онлайн',
     'Номер заказа: ' + orderId,
     '',
     'Состав заказа:'
@@ -1073,7 +1075,7 @@ function ykSendPaymentReceiptEmail_(paymentSheet, paymentRowNumber, paymentRow, 
   try {
     MailApp.sendEmail({
       to: recipient,
-      subject: 'Оплата заказа ' + orderId + ' прошла успешно',
+      subject: '[Оплата онлайн] Заказ ' + orderId + ' оплачен успешно',
       body: ykBuildPaymentReceiptEmail_(paymentRow, items, paidAt),
       name: 'E-Hookah Service'
     });
