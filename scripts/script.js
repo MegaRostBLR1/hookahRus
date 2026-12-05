@@ -502,10 +502,6 @@
       pendingPaymentFingerprint = '';
       paymentRevision += 1;
 
-      if (orderPaymentPopup && !orderPaymentPopup.hidden) {
-        closePaymentPopup(false);
-      }
-
       if (hadPendingPayment) {
         setFormStatus('', '');
       }
@@ -963,22 +959,36 @@
       if (event.target.hasAttribute('data-order-modal-close')) closeModal();
     });
 
-    if (orderPaymentPopup && orderPaymentPopupClose) {
+    if (orderPaymentPopup && orderPaymentPopupClose && orderPaymentOpenLink) {
       orderPaymentPopupClose.addEventListener('click', function() {
         closePaymentPopup();
       });
 
-      orderPaymentPopup.addEventListener('click', function(event) {
-        if (event.target.hasAttribute('data-order-payment-popup-close')) {
-          closePaymentPopup();
-        }
+      orderPaymentOpenLink.addEventListener('click', function() {
+        // Keep the anchor's default target=_blank navigation to YooKassa.
+        closePaymentPopup(false);
+        orderForm.reset();
+
+        Object.values(formFields).forEach((field) => {
+          field.error.textContent = '';
+          field.input.setAttribute('aria-invalid', 'false');
+          field.input.classList.remove('is-invalid');
+        });
+
+        setFormStatus('', '');
+        setTurnstileError('');
+        resetTurnstileWidget();
+        activeRequestId = '';
+        activeRequestFingerprint = '';
+        clearPendingPayment();
+        updateCheckoutMethodUI();
       });
     }
 
     document.addEventListener('keydown', function(event) {
       if (orderPaymentPopup && !orderPaymentPopup.hidden) {
         if (event.key === 'Escape') {
-          closePaymentPopup();
+          event.preventDefault();
           return;
         }
 
