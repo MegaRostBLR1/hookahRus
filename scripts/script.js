@@ -423,6 +423,9 @@
     const checkoutPaymentDescription = document.getElementById('checkoutPaymentDescription');
     const orderEmailField = document.getElementById('orderEmailField');
     const orderEmailInput = document.getElementById('orderEmail');
+    const orderPaymentPopup = document.getElementById('orderPaymentPopup');
+    const orderPaymentPopupClose = document.getElementById('orderPaymentPopupClose');
+    const orderPaymentOpenLink = document.getElementById('orderPaymentOpenLink');
     if (!orderCart || !orderForm || orderFormInitialized) return;
 
     orderFormInitialized = true;
@@ -488,7 +491,7 @@
 
       if (orderSubmit) {
         orderSubmit.textContent = isOnlinePaymentSelected
-          ? (pendingPaymentConfirmationUrl ? 'Оплатить' : 'Сформировать платёж')
+          ? 'Сформировать платёж'
           : 'Отправить заявку';
       }
     }
@@ -499,11 +502,39 @@
       pendingPaymentFingerprint = '';
       paymentRevision += 1;
 
+      if (orderPaymentPopup && !orderPaymentPopup.hidden) {
+        closePaymentPopup(false);
+      }
+
       if (hadPendingPayment) {
         setFormStatus('', '');
       }
 
       updateCheckoutMethodUI();
+    }
+
+    function openPaymentPopup() {
+      if (!pendingPaymentConfirmationUrl || !orderPaymentPopup || !orderPaymentOpenLink) {
+        return;
+      }
+
+      orderPaymentOpenLink.href = pendingPaymentConfirmationUrl;
+      orderPaymentPopup.hidden = false;
+      orderModal.inert = true;
+      orderModal.setAttribute('aria-hidden', 'true');
+      orderPaymentOpenLink.focus();
+    }
+
+    function closePaymentPopup(restoreFocus = true) {
+      if (!orderPaymentPopup || orderPaymentPopup.hidden) return;
+
+      orderPaymentPopup.hidden = true;
+      orderModal.inert = false;
+      orderModal.removeAttribute('aria-hidden');
+
+      if (restoreFocus && !orderModal.hidden && orderSubmit) {
+        orderSubmit.focus();
+      }
     }
 
     function loadTurnstileApi() {
@@ -932,7 +963,51 @@
       if (event.target.hasAttribute('data-order-modal-close')) closeModal();
     });
 
+    if (orderPaymentPopup && orderPaymentPopupClose) {
+      orderPaymentPopupClose.addEventListener('click', function() {
+        closePaymentPopup();
+      });
+
+      orderPaymentPopup.addEventListener('click', function(event) {
+        if (event.target.hasAttribute('data-order-payment-popup-close')) {
+          closePaymentPopup();
+        }
+      });
+    }
+
     document.addEventListener('keydown', function(event) {
+      if (orderPaymentPopup && !orderPaymentPopup.hidden) {
+        if (event.key === 'Escape') {
+          closePaymentPopup();
+          return;
+        }
+
+        if (event.key !== 'Tab') return;
+
+        const popupFocusableElements = orderPaymentPopup.querySelectorAll(
+          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+
+        if (!popupFocusableElements.length) return;
+
+        const firstPopupFocusableElement = popupFocusableElements[0];
+        const lastPopupFocusableElement =
+          popupFocusableElements[popupFocusableElements.length - 1];
+
+        if (event.shiftKey && document.activeElement === firstPopupFocusableElement) {
+          event.preventDefault();
+          lastPopupFocusableElement.focus();
+        } else if (
+          !event.shiftKey &&
+          document.activeElement === lastPopupFocusableElement
+        ) {
+          event.preventDefault();
+          firstPopupFocusableElement.focus();
+        }
+
+        return;
+      }
+
       if (orderModal.hidden) return;
 
       if (event.key === 'Escape') {
@@ -1047,18 +1122,7 @@
 
       if (isOnlinePayment && pendingPaymentConfirmationUrl) {
         if (pendingPaymentFingerprint === requestFingerprint) {
-          const paymentWindow = window.open(pendingPaymentConfirmationUrl, '_blank');
-
-          if (!paymentWindow) {
-            setFormStatus(
-              'Браузер заблокировал открытие новой вкладки. Разрешите всплывающие окна для сайта и нажмите «Оплатить» ещё раз.',
-              'error'
-            );
-            return;
-          }
-
-          paymentWindow.opener = null;
-          setFormStatus('Страница оплаты YooKassa открыта в новой вкладке.', 'success');
+          openPaymentPopup();
           return;
         }
 
@@ -1158,10 +1222,8 @@
 
           pendingPaymentConfirmationUrl = payment.confirmation_url;
           pendingPaymentFingerprint = requestFingerprint;
-          setFormStatus(
-            'Платёж сформирован. Нажмите «Оплатить», чтобы открыть страницу YooKassa в новой вкладке.',
-            'success'
-          );
+          setFormStatus('Платёж сформирован. Продолжите в открывшемся окне.', 'success');
+          openPaymentPopup();
           return;
         }
 
