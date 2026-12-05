@@ -416,7 +416,6 @@
     const orderFormStatus = document.getElementById('orderFormStatus');
     const orderSubmit = document.getElementById('orderSubmit');
     const orderModalTitle = document.getElementById('order-modal-title');
-    const orderTestNotice = document.getElementById('orderTestNotice');
     const checkoutMethodOptions = orderForm.querySelectorAll('input[name="checkoutMethod"]');
     const checkoutRequestOption = orderForm.querySelector('input[name="checkoutMethod"][value="request"]');
     const checkoutPaymentOption = orderForm.querySelector('input[name="checkoutMethod"][value="payment"]');
@@ -472,10 +471,6 @@
       }
 
       const isOnlinePaymentSelected = getCheckoutMethod() === 'payment';
-
-      if (orderTestNotice) {
-        orderTestNotice.hidden = !isOnlinePaymentSelected;
-      }
 
       if (orderEmailField && orderEmailInput) {
         orderEmailField.hidden = !isOnlinePaymentSelected;
@@ -785,9 +780,11 @@
     }
 
     function setFormStatus(message, type) {
-      orderFormStatus.textContent = message;
-      orderFormStatus.className = 'order-form__status';
-      if (type) orderFormStatus.classList.add(`is-${type}`);
+      const isError = type === 'error' && Boolean(message);
+      orderFormStatus.textContent = isError ? message : '';
+      orderFormStatus.className = isError
+        ? 'order-form__status is-error'
+        : 'order-form__status';
     }
 
     const formFields = {
@@ -1188,7 +1185,7 @@
       orderSubmit.classList.add('is-loading');
       orderSubmit.setAttribute('aria-busy', 'true');
       orderSubmit.textContent = isOnlinePayment
-        ? 'Создаём тестовый платёж'
+        ? 'Создаём платёж'
         : 'Отправляем заявку';
       setFormStatus('', '');
 
