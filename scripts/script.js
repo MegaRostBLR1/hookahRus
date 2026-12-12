@@ -1411,7 +1411,7 @@
     const detailsLinks = document.querySelectorAll('[data-cookie-consent-open]');
     const detailsModal = document.getElementById('cookieConsentDetails');
     const modalDialog = detailsModal ? detailsModal.querySelector('.cookie-consent-modal__dialog') : null;
-    const modalCloseButtons = detailsModal ? detailsModal.querySelectorAll('[data-cookie-consent-close]') : [];
+    const modalCloseButtons = detailsModal ? detailsModal.querySelectorAll('button.cookie-consent-modal__close[data-cookie-consent-close]') : [];
     let previousFocus = null;
     let previousBodyOverflow = '';
 
@@ -1475,12 +1475,6 @@
       });
 
       detailsModal.addEventListener('keydown', function(event) {
-        if (event.key === 'Escape') {
-          event.preventDefault();
-          closeDetailsModal();
-          return;
-        }
-
         if (event.key !== 'Tab') return;
 
         const focusableElements = detailsModal.querySelectorAll(
@@ -1507,7 +1501,7 @@
     const policyLink = document.getElementById('orderPersonalDataPolicyLink');
     const policyModal = document.getElementById('personalDataPolicy');
     const policyDialog = policyModal ? policyModal.querySelector('.cookie-consent-modal__dialog') : null;
-    const closeButtons = policyModal ? policyModal.querySelectorAll('[data-personal-data-policy-close]') : [];
+    const closeButtons = policyModal ? policyModal.querySelectorAll('button.cookie-consent-modal__close[data-personal-data-policy-close]') : [];
     const policyFrame = policyModal ? policyModal.querySelector('.personal-data-policy-modal__document') : null;
     let previousFocus = null;
     let previousBodyOverflow = '';
@@ -1554,11 +1548,6 @@
     }
 
     policyModal.addEventListener('keydown', function(event) {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        closePolicyModal();
-        return;
-      }
       if (event.key !== 'Tab') return;
       const focusableElements = policyModal.querySelectorAll(
         'a[href], button:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
