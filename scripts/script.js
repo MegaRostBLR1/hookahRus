@@ -53,6 +53,7 @@
   initMobileMenu();
   initYear();
   initCookieConsent();
+  initPersonalDataPolicyModal();
   initYooKassaPaymentReturn();
   loadCatalog();
 
@@ -1494,6 +1495,66 @@
         }
       });
     }
+  }
+
+
+  function initPersonalDataPolicyModal() {
+    const policyLink = document.getElementById('orderPersonalDataPolicyLink');
+    const policyModal = document.getElementById('personalDataPolicy');
+    const policyDialog = policyModal ? policyModal.querySelector('.cookie-consent-modal__dialog') : null;
+    const closeButtons = policyModal ? policyModal.querySelectorAll('[data-personal-data-policy-close]') : [];
+    let previousFocus = null;
+    let previousBodyOverflow = '';
+
+    if (!policyLink || !policyModal || !policyDialog) return;
+
+    function openPolicyModal() {
+      previousFocus = document.activeElement;
+      previousBodyOverflow = document.body.style.overflow;
+      policyModal.hidden = false;
+      policyModal.setAttribute('aria-hidden', 'false');
+      document.body.style.overflow = 'hidden';
+      const closeButton = policyModal.querySelector('button:not([disabled])');
+      (closeButton || policyDialog).focus();
+    }
+
+    function closePolicyModal() {
+      policyModal.hidden = true;
+      policyModal.setAttribute('aria-hidden', 'true');
+      document.body.style.overflow = previousBodyOverflow;
+      if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
+    }
+
+    policyLink.addEventListener('click', function(event) {
+      event.preventDefault();
+      openPolicyModal();
+    });
+
+    closeButtons.forEach(function(button) {
+      button.addEventListener('click', closePolicyModal);
+    });
+
+    policyModal.addEventListener('keydown', function(event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closePolicyModal();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusableElements = policyModal.querySelectorAll(
+        'a[href], button:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
+      );
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+      if (!firstElement || !lastElement) return;
+      if (event.shiftKey && document.activeElement === firstElement) {
+        event.preventDefault();
+        lastElement.focus();
+      } else if (!event.shiftKey && document.activeElement === lastElement) {
+        event.preventDefault();
+        firstElement.focus();
+      }
+    });
   }
 
   function initYear() {
