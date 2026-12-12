@@ -926,6 +926,13 @@
       });
     });
 
+    personalDataConsentInput.addEventListener('change', () => {
+      const isChecked = personalDataConsentInput.checked;
+      personalDataConsentError.textContent = '';
+      personalDataConsentInput.setAttribute('aria-invalid', String(!isChecked));
+      personalDataConsentInput.classList.toggle('is-invalid', !isChecked);
+    });
+
     const productCatalog = document.getElementById('productCatalog');
 
     if (productCatalog) {
