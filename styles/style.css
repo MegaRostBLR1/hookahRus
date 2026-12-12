@@ -1490,10 +1490,7 @@ section {
   border-color: var(--error);
 }
 
-.order-form__field input.is-invalid:focus-visible,
-.order-form__field textarea.is-invalid:focus-visible {
-  outline-color: var(--error);
-}
+
 
 .order-form__error {
   min-height: 18px;
