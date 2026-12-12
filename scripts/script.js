@@ -1408,35 +1408,38 @@
   function initCookieConsent() {
     const banner = document.getElementById('cookieConsent');
     const acceptButton = document.getElementById('cookieConsentAccept');
-    const detailsLink = document.getElementById('cookieConsentDetailsLink');
+    const detailsLinks = document.querySelectorAll('[data-cookie-consent-open]');
     const detailsModal = document.getElementById('cookieConsentDetails');
     const modalDialog = detailsModal ? detailsModal.querySelector('.cookie-consent-modal__dialog') : null;
     const modalCloseButtons = detailsModal ? detailsModal.querySelectorAll('[data-cookie-consent-close]') : [];
     let previousFocus = null;
     let previousBodyOverflow = '';
 
-    if (!banner || !acceptButton) return;
+    if (!banner || !acceptButton || !detailsModal || !modalDialog) return;
+
+    let consentAccepted = false;
 
     try {
-      if (window.localStorage.getItem('e-hookah-cookie-consent') === 'accepted') {
-        banner.hidden = true;
-        return;
-      }
+      consentAccepted = window.localStorage.getItem('e-hookah-cookie-consent') === 'accepted';
     } catch (error) {
       // Если хранилище недоступно, баннер остаётся доступен для текущего сеанса.
     }
 
-    acceptButton.addEventListener('click', function() {
-      try {
-        window.localStorage.setItem('e-hookah-cookie-consent', 'accepted');
-      } catch (error) {
-        // При недоступном хранилище согласие действует только до перезагрузки страницы.
-      }
-
+    if (consentAccepted) {
       banner.hidden = true;
-    });
+    } else {
+      acceptButton.addEventListener('click', function() {
+        try {
+          window.localStorage.setItem('e-hookah-cookie-consent', 'accepted');
+        } catch (error) {
+          // При недоступном хранилище согласие действует только до перезагрузки страницы.
+        }
 
-    if (detailsLink && detailsModal && modalDialog) {
+        banner.hidden = true;
+      });
+    }
+
+    if (detailsLinks.length > 0) {
       function openDetailsModal() {
         previousFocus = document.activeElement;
         previousBodyOverflow = document.body.style.overflow;
@@ -1460,9 +1463,11 @@
         }
       }
 
-      detailsLink.addEventListener('click', function(event) {
-        event.preventDefault();
-        openDetailsModal();
+      detailsLinks.forEach(function(link) {
+        link.addEventListener('click', function(event) {
+          event.preventDefault();
+          openDetailsModal();
+        });
       });
 
       modalCloseButtons.forEach(function(button) {
