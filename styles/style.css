@@ -758,11 +758,16 @@ section {
   gap: var(--space-md);
 }
 
-.footer-links a {
+.footer-links a,
+.footer-consent-link {
   color: var(--text-muted);
   text-decoration: none;
   font-size: 0.9rem;
   transition: color var(--transition-base);
+}
+
+.footer-consent-link:hover {
+  color: var(--accent);
 }
 
 .buyer-info {
