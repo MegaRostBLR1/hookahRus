@@ -1791,3 +1791,29 @@ section {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
+
+
+/* Personal data policy modal */
+.personal-data-policy-modal__content {
+  padding: var(--space-xl);
+}
+
+.personal-data-policy-modal__document {
+  display: block;
+  width: 100%;
+  height: min(680px, calc(100vh - 190px));
+  min-height: 360px;
+  border: 0;
+  background: var(--bg-card);
+}
+
+@media (max-width: 600px) {
+  .personal-data-policy-modal__content {
+    padding: var(--space-lg) var(--space-md);
+  }
+
+  .personal-data-policy-modal__document {
+    height: calc(100dvh - 190px);
+    min-height: 300px;
+  }
+}
