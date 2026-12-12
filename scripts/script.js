@@ -1388,7 +1388,11 @@
     const banner = document.getElementById('cookieConsent');
     const acceptButton = document.getElementById('cookieConsentAccept');
     const detailsLink = document.getElementById('cookieConsentDetailsLink');
-    const details = document.getElementById('cookieConsentDetails');
+    const detailsModal = document.getElementById('cookieConsentDetails');
+    const modalDialog = detailsModal ? detailsModal.querySelector('.cookie-consent-modal__dialog') : null;
+    const modalCloseButtons = detailsModal ? detailsModal.querySelectorAll('[data-cookie-consent-close]') : [];
+    let previousFocus = null;
+    let previousBodyOverflow = '';
 
     if (!banner || !acceptButton) return;
 
@@ -1411,13 +1415,59 @@
       banner.hidden = true;
     });
 
-    if (detailsLink && details) {
+    if (detailsLink && detailsModal && modalDialog) {
+      function openDetailsModal() {
+        previousFocus = document.activeElement;
+        previousBodyOverflow = document.body.style.overflow;
+        detailsModal.hidden = false;
+        detailsModal.setAttribute('aria-hidden', 'false');
+        document.body.style.overflow = 'hidden';
+        modalDialog.focus();
+      }
+
+      function closeDetailsModal() {
+        detailsModal.hidden = true;
+        detailsModal.setAttribute('aria-hidden', 'true');
+        document.body.style.overflow = previousBodyOverflow;
+
+        if (previousFocus && typeof previousFocus.focus === 'function') {
+          previousFocus.focus();
+        }
+      }
+
       detailsLink.addEventListener('click', function(event) {
         event.preventDefault();
+        openDetailsModal();
+      });
 
-        const isExpanded = detailsLink.getAttribute('aria-expanded') === 'true';
-        details.hidden = isExpanded;
-        detailsLink.setAttribute('aria-expanded', String(!isExpanded));
+      modalCloseButtons.forEach(function(button) {
+        button.addEventListener('click', closeDetailsModal);
+      });
+
+      detailsModal.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeDetailsModal();
+          return;
+        }
+
+        if (event.key !== 'Tab') return;
+
+        const focusableElements = detailsModal.querySelectorAll(
+          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        const firstElement = focusableElements[0];
+        const lastElement = focusableElements[focusableElements.length - 1];
+
+        if (!firstElement || !lastElement) return;
+
+        if (event.shiftKey && document.activeElement === firstElement) {
+          event.preventDefault();
+          lastElement.focus();
+        } else if (!event.shiftKey && document.activeElement === lastElement) {
+          event.preventDefault();
+          firstElement.focus();
+        }
       });
     }
   }
