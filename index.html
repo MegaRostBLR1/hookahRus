@@ -470,7 +470,7 @@
                             required
                             aria-describedby="orderPersonalDataConsentError"
                         >
-                        <span>Нажимая на кнопку «Отправить Заказ», я даю согласие на обработку персональных данных, согласно <a class="order-form__consent-link" href="#personal-data-policy">политике обработки персональных данных</a>.</span>
+                        <span>Нажимая на кнопку «Отправить Заказ», я даю согласие на обработку персональных данных, согласно <a class="order-form__consent-link" id="orderPersonalDataPolicyLink" href="#personalDataPolicy" aria-haspopup="dialog" aria-controls="personalDataPolicy">политике обработки персональных данных</a>.</span>
                     </label>
                     <p class="order-form__error" id="orderPersonalDataConsentError"></p>
                 </div>
@@ -612,6 +612,17 @@
             <p>Сведения об Операторе и контактные данные для обращений по вопросам обработки персональных данных будут добавлены после подготовки окончательной редакции документа.</p>
 
             <p class="cookie-consent-modal__date">Дата размещения: 31.07.2026 г. Согласие действует до его отзыва.</p>
+        </div>
+    </div>
+</section>
+
+<section class="cookie-consent-modal" id="personalDataPolicy" role="dialog" aria-modal="true" aria-labelledby="personalDataPolicyModalTitle" aria-hidden="true" hidden>
+    <div class="cookie-consent-modal__backdrop" data-personal-data-policy-close></div>
+    <div class="cookie-consent-modal__dialog personal-data-policy-modal__dialog">
+        <button class="cookie-consent-modal__close" type="button" aria-label="Закрыть окно" data-personal-data-policy-close>&times;</button>
+        <div class="personal-data-policy-modal__content">
+            <h2 class="cookie-consent-modal__title" id="personalDataPolicyModalTitle">Политика в отношении обработки персональных данных</h2>
+            <iframe class="personal-data-policy-modal__document" src="personal-data-policy.html" title="Политика в отношении обработки персональных данных"></iframe>
         </div>
     </div>
 </section>
