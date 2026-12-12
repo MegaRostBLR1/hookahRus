@@ -259,3 +259,21 @@
     padding: var(--space-md) var(--space-sm)
   }
 }
+
+
+@media (max-width: 600px) {
+  .cookie-consent {
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+    align-items: stretch;
+    flex-direction: column;
+    gap: var(--space-sm);
+    width: calc(100% - 24px);
+    padding: 16px;
+  }
+
+  .cookie-consent__accept {
+    width: 100%;
+  }
+}
