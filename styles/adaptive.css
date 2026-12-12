@@ -295,6 +295,17 @@
   }
 
   .cookie-consent-modal__title {
-    font-size: 1.15rem;
+    font-size: 1.25rem;
+  }
+
+  .cookie-consent-modal__content > h2:not(.cookie-consent-modal__title),
+  .cookie-consent-modal__content h3 {
+    font-size: 1.0625rem;
+  }
+
+  .cookie-consent-modal__content p,
+  .cookie-consent-modal__content li {
+    font-size: 0.875rem;
+    line-height: 1.65;
   }
 }
