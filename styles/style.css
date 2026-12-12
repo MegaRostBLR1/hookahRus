@@ -1392,11 +1392,6 @@ section {
   outline-offset: 3px;
 }
 
-.order-form__consent-checkbox.is-invalid {
-  outline: 1px solid var(--error);
-  outline-offset: 2px;
-}
-
 .order-form__consent-link {
   color: var(--text-muted);
   text-decoration: underline;
