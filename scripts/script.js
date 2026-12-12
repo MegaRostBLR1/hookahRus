@@ -52,6 +52,7 @@
   initAccordion();
   initMobileMenu();
   initYear();
+  initCookieConsent();
   initYooKassaPaymentReturn();
   loadCatalog();
 
@@ -1381,6 +1382,44 @@
     }
 
     requestStatus();
+  }
+
+  function initCookieConsent() {
+    const banner = document.getElementById('cookieConsent');
+    const acceptButton = document.getElementById('cookieConsentAccept');
+    const detailsLink = document.getElementById('cookieConsentDetailsLink');
+    const details = document.getElementById('cookieConsentDetails');
+
+    if (!banner || !acceptButton) return;
+
+    try {
+      if (window.localStorage.getItem('e-hookah-cookie-consent') === 'accepted') {
+        banner.hidden = true;
+        return;
+      }
+    } catch (error) {
+      // Если хранилище недоступно, баннер остаётся доступен для текущего сеанса.
+    }
+
+    acceptButton.addEventListener('click', function() {
+      try {
+        window.localStorage.setItem('e-hookah-cookie-consent', 'accepted');
+      } catch (error) {
+        // При недоступном хранилище согласие действует только до перезагрузки страницы.
+      }
+
+      banner.hidden = true;
+    });
+
+    if (detailsLink && details) {
+      detailsLink.addEventListener('click', function(event) {
+        event.preventDefault();
+
+        const isExpanded = detailsLink.getAttribute('aria-expanded') === 'true';
+        details.hidden = isExpanded;
+        detailsLink.setAttribute('aria-expanded', String(!isExpanded));
+      });
+    }
   }
 
   function initYear() {
