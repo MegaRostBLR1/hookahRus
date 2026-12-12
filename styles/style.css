@@ -1670,6 +1670,11 @@ section {
   font-size: 0.82rem;
   text-decoration: underline;
   text-underline-offset: 3px;
+  transition: color var(--transition-base);
+}
+
+.cookie-consent__details-link:hover {
+  color: var(--white);
 }
 
 .cookie-consent__accept {
