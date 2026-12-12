@@ -1398,13 +1398,14 @@ section {
 }
 
 .order-form__consent-link {
-  color: var(--accent-hover);
+  color: var(--text-muted);
   text-decoration: underline;
   text-underline-offset: 3px;
+  transition: color var(--transition-base);
 }
 
 .order-form__consent-link:hover {
-  color: var(--white);
+  color: var(--accent);
 }
 
 .order-form__consent-link:focus-visible {
