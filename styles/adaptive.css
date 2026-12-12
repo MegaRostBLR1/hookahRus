@@ -277,3 +277,24 @@
     width: 100%;
   }
 }
+
+
+@media (max-width: 600px) {
+  .cookie-consent-modal {
+    align-items: flex-end;
+    padding: 8px;
+  }
+
+  .cookie-consent-modal__dialog {
+    max-height: calc(100dvh - 16px);
+    border-radius: 14px;
+  }
+
+  .cookie-consent-modal__content {
+    padding: var(--space-lg) var(--space-md);
+  }
+
+  .cookie-consent-modal__title {
+    font-size: 1.15rem;
+  }
+}
