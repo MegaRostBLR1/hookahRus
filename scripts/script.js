@@ -1422,7 +1422,11 @@
         detailsModal.hidden = false;
         detailsModal.setAttribute('aria-hidden', 'false');
         document.body.style.overflow = 'hidden';
-        modalDialog.focus();
+
+        const firstFocusableElement = detailsModal.querySelector(
+          'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        );
+        (firstFocusableElement || modalDialog).focus();
       }
 
       function closeDetailsModal() {
