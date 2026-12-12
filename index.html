@@ -459,6 +459,21 @@
                     ></textarea>
                     <p class="order-form__error" id="orderCommentError"></p>
                 </div>
+                <div class="order-form__consent">
+                    <label class="order-form__consent-label" for="orderPersonalDataConsent">
+                        <input
+                            class="order-form__consent-checkbox"
+                            id="orderPersonalDataConsent"
+                            name="personalDataConsent"
+                            type="checkbox"
+                            value="true"
+                            required
+                            aria-describedby="orderPersonalDataConsentError"
+                        >
+                        <span>Нажимая на кнопку «Отправить Заказ», я даю согласие на обработку персональных данных, согласно <a class="order-form__consent-link" href="#personal-data-policy">политике обработки персональных данных</a>.</span>
+                    </label>
+                    <p class="order-form__error" id="orderPersonalDataConsentError"></p>
+                </div>
                 <p class="order-form__status" id="orderFormStatus" role="status" aria-live="polite"></p>
                 <div class="order-form__turnstile" id="orderTurnstile" role="group" aria-label="Проверка безопасности"></div>
                 <p class="order-form__turnstile-error" id="orderTurnstileError" role="status" aria-live="polite"></p>
