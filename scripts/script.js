@@ -876,7 +876,6 @@
         ? ''
         : 'Необходимо дать согласие на обработку персональных данных.';
       personalDataConsentInput.setAttribute('aria-invalid', String(!hasPersonalDataConsent));
-      personalDataConsentInput.classList.toggle('is-invalid', !hasPersonalDataConsent);
 
       if (!hasPersonalDataConsent) {
         isValid = false;
@@ -930,7 +929,6 @@
       const isChecked = personalDataConsentInput.checked;
       personalDataConsentError.textContent = '';
       personalDataConsentInput.setAttribute('aria-invalid', String(!isChecked));
-      personalDataConsentInput.classList.toggle('is-invalid', !isChecked);
     });
 
     const productCatalog = document.getElementById('productCatalog');
