@@ -1503,6 +1503,7 @@
     const policyModal = document.getElementById('personalDataPolicy');
     const policyDialog = policyModal ? policyModal.querySelector('.cookie-consent-modal__dialog') : null;
     const closeButtons = policyModal ? policyModal.querySelectorAll('[data-personal-data-policy-close]') : [];
+    const policyFrame = policyModal ? policyModal.querySelector('.personal-data-policy-modal__document') : null;
     let previousFocus = null;
     let previousBodyOverflow = '';
 
@@ -1533,6 +1534,19 @@
     closeButtons.forEach(function(button) {
       button.addEventListener('click', closePolicyModal);
     });
+
+    if (policyFrame) {
+      policyFrame.addEventListener('load', function() {
+        const frameDocument = policyFrame.contentDocument;
+        if (!frameDocument) return;
+        frameDocument.addEventListener('keydown', function(event) {
+          if (event.key !== 'Tab') return;
+          event.preventDefault();
+          const closeButton = policyModal.querySelector('button:not([disabled])');
+          if (closeButton) closeButton.focus();
+        });
+      });
+    }
 
     policyModal.addEventListener('keydown', function(event) {
       if (event.key === 'Escape') {
