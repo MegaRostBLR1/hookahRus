@@ -1482,7 +1482,6 @@ section {
 .order-cart__quantity-btn:focus-visible,
 .order-modal__close:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
 }
 
 .order-form__field input.is-invalid,
