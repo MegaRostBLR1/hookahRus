@@ -1666,7 +1666,7 @@ section {
 .cookie-consent__details-link {
   display: inline-block;
   margin-top: 5px;
-  color: var(--accent-hover);
+  color: var(--text-muted);
   font-size: 0.82rem;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -1674,7 +1674,7 @@ section {
 }
 
 .cookie-consent__details-link:hover {
-  color: var(--white);
+  color: var(--accent);
 }
 
 .cookie-consent__accept {
