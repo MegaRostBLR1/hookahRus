@@ -996,7 +996,8 @@ section {
   font-size: 1.25rem;
 }
 
-.order-cart__close {
+.order-cart__close,
+.cookie-consent-modal__close {
   width: 40px;
   height: 40px;
   color: var(--text-muted);
@@ -1009,7 +1010,8 @@ section {
 }
 
 .order-cart__close:hover,
-.order-modal__close:hover {
+.order-modal__close:hover,
+.cookie-consent-modal__close:hover {
   color: var(--white);
 }
 
@@ -1693,20 +1695,8 @@ section {
   position: sticky;
   top: 12px;
   float: right;
-  width: 40px;
-  height: 40px;
   margin: 8px 8px -48px 0;
-  border-radius: 50%;
-  background: var(--bg-card);
-  color: var(--text-muted);
-  font-size: 1.75rem;
-  line-height: 1;
   z-index: 2;
-}
-
-.cookie-consent-modal__close:hover {
-  color: var(--white);
-  background: rgba(255, 255, 255, 0.08);
 }
 
 .cookie-consent-modal__title {
