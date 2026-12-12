@@ -856,6 +856,9 @@
       return !message;
     }
 
+    const personalDataConsentInput = document.getElementById('orderPersonalDataConsent');
+    const personalDataConsentError = document.getElementById('orderPersonalDataConsentError');
+
     function validateOrderForm(focusInvalidField = false) {
       let isValid = true;
       let firstInvalidField = null;
@@ -867,6 +870,18 @@
           if (!firstInvalidField) firstInvalidField = field.input;
         }
       });
+
+      const hasPersonalDataConsent = personalDataConsentInput.checked;
+      personalDataConsentError.textContent = hasPersonalDataConsent
+        ? ''
+        : 'Необходимо дать согласие на обработку персональных данных.';
+      personalDataConsentInput.setAttribute('aria-invalid', String(!hasPersonalDataConsent));
+      personalDataConsentInput.classList.toggle('is-invalid', !hasPersonalDataConsent);
+
+      if (!hasPersonalDataConsent) {
+        isValid = false;
+        if (!firstInvalidField) firstInvalidField = personalDataConsentInput;
+      }
 
       if (!isValid && focusInvalidField && firstInvalidField) {
         firstInvalidField.focus();
