@@ -27,10 +27,11 @@ var YK_PAYMENT_META_SHEET_NAME_ = "YK_PaymentMeta";
 var YK_PAYMENT_META_HEADERS_ = [
   "ID заказа","Дата оплаты","Тестовый режим",
   "Состав корзины (ID × количество)","Последняя ошибка",
-  "Статус переноса в «Заявка»"
+  "Статус переноса в «Заявка»","Учёт склада"
 ];
 var YK_PAYMENT_META_COLUMN_ = {
-  orderId:0,paidAt:1,testMode:2,cartItems:3,lastError:4,orderSyncStatus:5
+  orderId:0,paidAt:1,testMode:2,cartItems:3,lastError:4,orderSyncStatus:5,
+  stockManaged:6
 };
 
 var YK_PAYMENT_PREVIOUS_HEADERS_ = [
@@ -273,14 +274,38 @@ function ykGetPaymentMetaSheet_(config) {
     sheet.getRange(1, 1, 1, YK_PAYMENT_META_HEADERS_.length)
       .setValues([YK_PAYMENT_META_HEADERS_]);
   } else {
-    var headers = sheet.getRange(1, 1, 1, YK_PAYMENT_META_HEADERS_.length)
+    var legacyWidth = YK_PAYMENT_META_HEADERS_.length - 1;
+    var headers = sheet.getRange(1, 1, 1, legacyWidth)
       .getDisplayValues()[0]
       .map(function(value) { return String(value || '').trim(); });
-    var valid = YK_PAYMENT_META_HEADERS_.every(function(header, index) {
+    var valid = YK_PAYMENT_META_HEADERS_.slice(0, legacyWidth).every(function(header, index) {
       return headers[index] === header;
     });
     if (!valid) {
       throw new Error('Структура скрытого листа технических данных платежей не распознана. Данные не изменены.');
+    }
+
+    var stockHeader = String(
+      sheet.getRange(1, YK_PAYMENT_META_HEADERS_.length).getDisplayValue() || ''
+    ).trim();
+    if (!stockHeader) {
+      sheet.getRange(1, YK_PAYMENT_META_HEADERS_.length)
+        .setValue(YK_PAYMENT_META_HEADERS_[YK_PAYMENT_META_HEADERS_.length - 1]);
+    } else if (stockHeader !== YK_PAYMENT_META_HEADERS_[YK_PAYMENT_META_HEADERS_.length - 1]) {
+      throw new Error('Неизвестная структура колонки учёта склада в техническом листе платежей.');
+    }
+
+    if (sheet.getLastRow() > 1) {
+      var range = sheet.getRange(2, 1, sheet.getLastRow() - 1, YK_PAYMENT_META_HEADERS_.length);
+      var rows = range.getValues();
+      var changed = false;
+      rows.forEach(function(row) {
+        if (row[YK_PAYMENT_META_COLUMN_.stockManaged] === '') {
+          row[YK_PAYMENT_META_COLUMN_.stockManaged] = false;
+          changed = true;
+        }
+      });
+      if (changed) range.setValues(rows);
     }
   }
 
@@ -316,7 +341,9 @@ function ykGetPaymentMeta_(metaSheet, orderId) {
       String(values[YK_PAYMENT_META_COLUMN_.testMode]).toLowerCase() === 'true',
     cartItems: String(values[YK_PAYMENT_META_COLUMN_.cartItems] || ''),
     lastError: String(values[YK_PAYMENT_META_COLUMN_.lastError] || ''),
-    orderSyncStatus: String(values[YK_PAYMENT_META_COLUMN_.orderSyncStatus] || '')
+    orderSyncStatus: String(values[YK_PAYMENT_META_COLUMN_.orderSyncStatus] || ''),
+    stockManaged: values[YK_PAYMENT_META_COLUMN_.stockManaged] === true ||
+      String(values[YK_PAYMENT_META_COLUMN_.stockManaged]).toLowerCase() === 'true'
   };
 }
 
@@ -327,13 +354,14 @@ function ykSetPaymentMeta_(metaSheet, orderId, updates) {
   var rowNumber = ykFindPaymentMetaRow_(metaSheet, id);
   var values = rowNumber
     ? metaSheet.getRange(rowNumber, 1, 1, YK_PAYMENT_META_HEADERS_.length).getValues()[0]
-    : [id, '', true, '', '', ''];
+    : [id, '', true, '', '', '', false];
   var fields = {
     paidAt: YK_PAYMENT_META_COLUMN_.paidAt,
     testMode: YK_PAYMENT_META_COLUMN_.testMode,
     cartItems: YK_PAYMENT_META_COLUMN_.cartItems,
     lastError: YK_PAYMENT_META_COLUMN_.lastError,
-    orderSyncStatus: YK_PAYMENT_META_COLUMN_.orderSyncStatus
+    orderSyncStatus: YK_PAYMENT_META_COLUMN_.orderSyncStatus,
+    stockManaged: YK_PAYMENT_META_COLUMN_.stockManaged
   };
 
   Object.keys(fields).forEach(function(key) {
