@@ -675,6 +675,7 @@ function getCatalog() {
   const indexes = getHeaderIndexes(headers);
   const products = [];
   const usedIds = new Set();
+  const reservedQuantities = getActiveStockReservedQuantities_();
 
   for (let i = 1; i < values.length; i++) {
     const row = values[i];
@@ -701,6 +702,7 @@ function getCatalog() {
       'Цена, RUB': parsePrice(row[indexes['Цена, RUB']]),
       'Статус': String(row[indexes['Статус']] || '').trim(),
       'Остаток': Number(row[indexes['Остаток']]),
+      'Доступно': Math.max(0, Number(row[indexes['Остаток']]) - (reservedQuantities[id] || 0)),
       'Фото товара': String(row[indexes['Фото товара']] || '').trim(),
       'Фото товара (мобильное)': String(row[indexes['Фото товара (мобильное)']] || '').trim(),
       'Фото комплектации': String(row[indexes['Фото комплектации']] || '').trim(),
@@ -1451,45 +1453,26 @@ function saveOrder(order, requestId) {
       throw new Error('Структура листа "Заявка" не соответствует ожидаемой.');
     }
 
-    const headerWidth = Math.max(
-      sheet.getLastColumn(),
-      CONFIG.ORDER_HEADERS.length
-    );
+    const internalColumns = ensureOrderStockColumns_(sheet);
+    const requestIdColumn = internalColumns[CONFIG.ORDER_REQUEST_ID_HEADER];
+    const compositionColumn = internalColumns['Состав склада'];
+    const stockStatusColumn = internalColumns['Статус списания склада'];
 
-    const headers = sheet
-      .getRange(1, 1, 1, headerWidth)
-      .getDisplayValues()[0]
-      .map(function(value) {
-        return String(value).trim();
-      });
+    const existingOrderRow = findOrderRowByRequestId_(sheet, requestIdColumn, requestId);
+    if (existingOrderRow) {
+      const existingOrderId = String(sheet.getRange(existingOrderRow, 2).getValue() || '').trim();
+      const stockStatus = String(sheet.getRange(existingOrderRow, stockStatusColumn).getValue() || '');
+      const stockComposition = String(sheet.getRange(existingOrderRow, compositionColumn).getValue() || '');
 
-    let requestIdColumn = headers.indexOf(CONFIG.ORDER_REQUEST_ID_HEADER) + 1;
-
-    if (requestIdColumn === 0) {
-      requestIdColumn = headerWidth + 1;
-      sheet.getRange(1, requestIdColumn)
-        .setValue(CONFIG.ORDER_REQUEST_ID_HEADER);
-
-      try {
-        sheet.hideColumns(requestIdColumn);
-      } catch (error) {
-        console.warn('Не удалось скрыть служебную колонку ID запроса.');
+      if (stockComposition && stockStatus !== 'Списано') {
+        completeSavedOrderStockMovement_(sheet, existingOrderRow);
+        return { duplicate: false, recovered: true, orderId: existingOrderId };
       }
+
+      return { duplicate: true, orderId: existingOrderId };
     }
 
-    const existingOrderId = findOrderByRequestId_(
-      sheet,
-      requestIdColumn,
-      requestId
-    );
-
-    if (existingOrderId) {
-      return {
-        duplicate: true,
-        orderId: existingOrderId
-      };
-    }
-
+    assertStockAvailable_(order.items);
     enforceOrderRateLimit_(order.phone);
 
     const itemsText = order.items
@@ -1510,7 +1493,7 @@ function saveOrder(order, requestId) {
       })
       .join(', ');
 
-    const row = new Array(requestIdColumn).fill('');
+    const row = new Array(Math.max(requestIdColumn, compositionColumn, stockStatusColumn)).fill('');
     const orderValues = [
       order.createdAt,
       order.orderId,
@@ -1529,11 +1512,19 @@ function saveOrder(order, requestId) {
     });
 
     row[requestIdColumn - 1] = requestId;
+    row[compositionColumn - 1] = JSON.stringify(order.items.map(function(item) {
+      return { id: item.id, quantity: item.quantity };
+    }));
+    row[stockStatusColumn - 1] = 'Ожидает списания';
 
     sheet.appendRow(row);
 
     const savedRow = sheet.getLastRow();
     sheet.getRange(savedRow, 5).setNumberFormat('#,##0.00 "₽"');
+    SpreadsheetApp.flush();
+
+    commitStockForOrder_(order.orderId, 'request', order.items);
+    sheet.getRange(savedRow, stockStatusColumn).setValue('Списано');
     SpreadsheetApp.flush();
 
     return {
@@ -1600,25 +1591,28 @@ function getOrdersSheet_(spreadsheet) {
  * товар после первой заявки уже скрыли или изменили его статус.
  */
 function getSavedOrderIdByRequestId_(requestId) {
-  const spreadsheet = getSpreadsheet_();
-  const sheet = getOrdersSheet_(spreadsheet);
-  if (!sheet || sheet.getLastRow() < 2) return '';
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
 
-  const headerWidth = Math.max(
-    sheet.getLastColumn(),
-    CONFIG.ORDER_HEADERS.length
-  );
-  const headers = sheet
-    .getRange(1, 1, 1, headerWidth)
-    .getDisplayValues()[0]
-    .map(function(value) {
-      return String(value).trim();
-    });
+  try {
+    const spreadsheet = getSpreadsheet_();
+    const sheet = getOrdersSheet_(spreadsheet);
+    if (!sheet || sheet.getLastRow() < 2) return '';
 
-  const requestIdColumn = headers.indexOf(CONFIG.ORDER_REQUEST_ID_HEADER) + 1;
-  if (requestIdColumn === 0) return '';
+    const headerWidth = Math.max(sheet.getLastColumn(), CONFIG.ORDER_HEADERS.length);
+    const headers = sheet.getRange(1, 1, 1, headerWidth)
+      .getDisplayValues()[0].map(function(value) { return String(value).trim(); });
+    const requestIdColumn = headers.indexOf(CONFIG.ORDER_REQUEST_ID_HEADER) + 1;
+    if (requestIdColumn === 0) return '';
 
-  return findOrderByRequestId_(sheet, requestIdColumn, requestId);
+    const rowNumber = findOrderRowByRequestId_(sheet, requestIdColumn, requestId);
+    if (!rowNumber) return '';
+
+    completeSavedOrderStockMovement_(sheet, rowNumber);
+    return String(sheet.getRange(rowNumber, 2).getDisplayValue() || '').trim();
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 
