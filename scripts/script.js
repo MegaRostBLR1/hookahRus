@@ -1254,17 +1254,29 @@ function requestProductStock(productId) {
             if (
               item &&
               PRODUCTS[item.id] &&
+              PRODUCTS[item.id].status === 'В наличии' &&
               Number.isInteger(item.quantity) &&
               item.quantity > 0 &&
               item.quantity <= CONFIG.MAX_QUANTITY
             ) {
-              cart.set(item.id, item.quantity);
+              const availableQuantity = PRODUCTS[item.id].stock;
+              if (availableQuantity > 0) {
+                const quantity = Math.min(item.quantity, availableQuantity);
+                cart.set(item.id, quantity);
+                if (quantity < item.quantity) {
+                  cartNotice = 'Количество в корзине скорректировано по текущему остатку.';
+                }
+              } else {
+                cartNotice = 'Некоторые товары удалены из корзины: их больше нет в наличии.';
+              }
             }
           });
         }
       } catch (error) {
         // Некорректные данные из другой вкладки игнорируются.
       }
+
+      saveCart();
 
       if (cart.size === 0) {
         isCartOpen = false;
