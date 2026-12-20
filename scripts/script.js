@@ -817,7 +817,14 @@ function requestProductStock(productId) {
       try {
         const available = await refreshProductStock(productId);
         if (PRODUCTS[productId].status !== 'В наличии') {
-          cartNotice = 'Этот товар больше недоступен для заказа.';
+          cart.delete(productId);
+          clearPendingPayment();
+          saveCart();
+          if (cart.size === 0) {
+            isCartOpen = false;
+            setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, false);
+          }
+          cartNotice = 'Этот товар больше недоступен и был удалён из корзины.';
           return;
         }
         const currentQuantity = cart.get(productId) || 0;
@@ -825,7 +832,12 @@ function requestProductStock(productId) {
         if (currentQuantity > available) {
           if (available > 0) cart.set(productId, available);
           else cart.delete(productId);
+          clearPendingPayment();
           saveCart();
+          if (cart.size === 0) {
+            isCartOpen = false;
+            setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, false);
+          }
           cartNotice = available === 0
             ? 'Товар закончился и был удалён из корзины.'
             : 'Количество в корзине скорректировано: доступно ' + available + ' шт.';
@@ -889,7 +901,14 @@ function requestProductStock(productId) {
         const available = await refreshProductStock(productId);
         if (!cart.has(productId)) return;
         if (PRODUCTS[productId].status !== 'В наличии') {
-          cartNotice = 'Этот товар больше недоступен для заказа.';
+          cart.delete(productId);
+          clearPendingPayment();
+          saveCart();
+          if (cart.size === 0) {
+            isCartOpen = false;
+            setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, false);
+          }
+          cartNotice = 'Этот товар больше недоступен и был удалён из корзины.';
           return;
         }
         const currentQuantity = cart.get(productId) || 0;
@@ -897,7 +916,12 @@ function requestProductStock(productId) {
         if (currentQuantity > available) {
           if (available > 0) cart.set(productId, available);
           else cart.delete(productId);
+          clearPendingPayment();
           saveCart();
+          if (cart.size === 0) {
+            isCartOpen = false;
+            setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, false);
+          }
           cartNotice = available > 0
             ? 'Количество в корзине скорректировано: доступно ' + available + ' шт.'
             : 'Товар закончился и был удалён из корзины.';
