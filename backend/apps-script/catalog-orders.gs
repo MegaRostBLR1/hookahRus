@@ -1104,6 +1104,7 @@ function setupInventoryTracking() {
     range.setValues(range.getValues().map(function(row) {
       return [row[0] === '' || row[0] === null ? 0 : row[0]];
     }));
+    range.setNumberFormat('0');
   }
 
   getStockReservationsSheet_(spreadsheet, true);
