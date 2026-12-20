@@ -321,7 +321,7 @@ function requestProductStock(productId) {
               <span class="price-label">Цена за комплект:</span>
               <span class="product-price">${formatPrice(product.price)}</span>
             </div>
-            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' || product.stock < 1 ? ' disabled' : ''}>${product.status === 'В наличии' && product.stock > 0 ? 'В корзину' : 'Недоступно'}</button>
+            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' || product.stock < 1 || stockCheckInProgress.has(id) ? ' disabled' : ''}>${stockCheckInProgress.has(id) ? 'Проверяем...' : product.status === 'В наличии' && product.stock > 0 ? 'В корзину' : 'Недоступно'}</button>
           </div>
         </div>
         <div class="product-part photo-kit">
@@ -695,7 +695,16 @@ function requestProductStock(productId) {
             item.quantity > 0 &&
             item.quantity <= CONFIG.MAX_QUANTITY
           ) {
-            cart.set(item.id, item.quantity);
+            const availableQuantity = PRODUCTS[item.id].stock;
+            if (availableQuantity > 0) {
+              const quantity = Math.min(item.quantity, availableQuantity);
+              cart.set(item.id, quantity);
+              if (quantity < item.quantity) {
+                cartNotice = 'Количество в корзине было скорректировано по текущему остатку.';
+              }
+            } else {
+              cartNotice = 'Некоторые товары удалены из корзины: их больше нет в наличии.';
+            }
           }
         });
       } catch (error) {
@@ -803,6 +812,16 @@ function requestProductStock(productId) {
       try {
         const available = await refreshProductStock(productId);
         const currentQuantity = cart.get(productId) || 0;
+
+        if (currentQuantity > available) {
+          if (available > 0) cart.set(productId, available);
+          else cart.delete(productId);
+          saveCart();
+          cartNotice = available === 0
+            ? 'Товар закончился и был удалён из корзины.'
+            : 'Количество в корзине скорректировано: доступно ' + available + ' шт.';
+          return;
+        }
 
         if (available <= currentQuantity) {
           cartNotice = available === 0
