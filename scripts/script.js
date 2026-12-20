@@ -48,6 +48,7 @@
 
   const ORDER_ENDPOINT = CONFIG.CATALOG_ENDPOINT;
   let PRODUCTS = {};
+  const stockCheckInProgress = new Set();
   let orderFormInitialized = false;
 
   initAccordion();
@@ -490,7 +491,6 @@ function requestProductStock(productId) {
 
     orderFormInitialized = true;
     const cart = new Map();
-    const stockCheckInProgress = new Set();
     let cartNotice = '';
     let lastFocusedElement = null;
     let isCartOpen = false;
@@ -707,6 +707,8 @@ function requestProductStock(productId) {
             }
           }
         });
+
+        saveCart();
       } catch (error) {
         try {
           localStorage.removeItem(CONFIG.CART_STORAGE_KEY);
@@ -765,7 +767,7 @@ function requestProductStock(productId) {
               </div>
               <div class="order-cart__controls">
                 <strong>${formatPrice(item.price * item.quantity)}</strong>
-                <button type="button" class="order-cart__quantity-btn" data-cart-action="decrease" data-product-id="${escapeHtml(item.id)}" aria-label="Уменьшить количество ${escapeHtml(item.name)}">−</button>
+                <button type="button" class="order-cart__quantity-btn" data-cart-action="decrease" data-product-id="${escapeHtml(item.id)}" aria-label="Уменьшить количество ${escapeHtml(item.name)}"${stockCheckInProgress.has(item.id) ? ' disabled' : ''}>−</button>
                 <span aria-label="Количество: ${item.quantity}">${item.quantity}</span>
                 <button type="button" class="order-cart__quantity-btn" data-cart-action="increase" data-product-id="${escapeHtml(item.id)}" aria-label="Увеличить количество ${escapeHtml(item.name)}"${item.quantity >= Math.min(CONFIG.MAX_QUANTITY, item.stock) || stockCheckInProgress.has(item.id) ? ' disabled' : ''}>+</button>
               </div>
@@ -861,6 +863,7 @@ function requestProductStock(productId) {
       if (!cart.has(productId)) return;
 
       if (delta < 0) {
+        if (stockCheckInProgress.has(productId)) return;
         const quantity = Math.max(1, cart.get(productId) - 1);
         cart.set(productId, quantity);
         cartNotice = '';
@@ -877,7 +880,18 @@ function requestProductStock(productId) {
 
       try {
         const available = await refreshProductStock(productId);
+        if (!cart.has(productId)) return;
         const currentQuantity = cart.get(productId) || 0;
+
+        if (currentQuantity > available) {
+          if (available > 0) cart.set(productId, available);
+          else cart.delete(productId);
+          saveCart();
+          cartNotice = available > 0
+            ? 'Количество в корзине скорректировано: доступно ' + available + ' шт.'
+            : 'Товар закончился и был удалён из корзины.';
+          return;
+        }
 
         if (currentQuantity >= available || currentQuantity >= CONFIG.MAX_QUANTITY) {
           cartNotice = 'Доступно ' + available + ' шт. — увеличить количество нельзя.';
