@@ -723,15 +723,21 @@ function ykReconcilePendingPayments_() {
     var needsSellerTelegram = status === 'succeeded' && ykShouldRetryReceiptEmail_(telegramStatus);
     var needsSellerEmail = status === 'succeeded' && ykShouldRetryReceiptEmail_(sellerEmailStatus);
     var needsStatusRefresh = status === 'pending' || status === 'waiting_for_capture';
+    var needsCreationRetry = !paymentId &&
+      status === 'creation_failed' &&
+      paymentMeta.stockManaged;
 
-    if (!paymentId || (!needsReceipt &&
-        !needsSellerTelegram && !needsSellerEmail && !needsStatusRefresh)) {
+    if ((!paymentId && !needsCreationRetry) || (!needsReceipt &&
+        !needsSellerTelegram && !needsSellerEmail && !needsStatusRefresh &&
+        !needsCreationRetry)) {
       continue;
     }
 
     checked += 1;
     try {
-      if (needsReceipt || needsSellerTelegram || needsSellerEmail) {
+      if (needsCreationRetry) {
+        ykRetryFailedPaymentCreation_(config, sheet, i + 1);
+      } else if (needsReceipt || needsSellerTelegram || needsSellerEmail) {
         ykProcessSuccessfulPayment_(
           config, sheet, i + 1, paymentMeta.paidAt || new Date()
         );
@@ -739,11 +745,40 @@ function ykReconcilePendingPayments_() {
         ykRefreshPaymentStatus_(config, sheet, i + 1, orderId);
       }
     } catch (error) {
-      console.error('YooKassa payment status/notification check failed for ' + paymentId + ':', error);
+      console.error('YooKassa payment status/notification check failed for ' + (paymentId || orderId) + ':', error);
       ykSetPaymentMeta_(metaSheet, orderId, {
         lastError: safeSheetText_(String(error.message || error).slice(0, 500))
       });
     }
+  }
+}
+
+
+function ykRetryFailedPaymentCreation_(config, sheet, rowNumber) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    var row = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
+    var status = String(row[YK_PAYMENT_COLUMN_.providerStatus] || '');
+    var paymentId = String(row[YK_PAYMENT_COLUMN_.paymentId] || '');
+
+    if (status !== 'creation_failed' || paymentId) return null;
+
+    // Reusing the original Idempotence-Key returns the original payment if YooKassa
+    // created it before the network response was lost.
+    return ykSendPayment_(
+      config,
+      sheet,
+      rowNumber,
+      String(row[YK_PAYMENT_COLUMN_.orderId] || ''),
+      String(row[YK_PAYMENT_COLUMN_.idempotenceKey] || ''),
+      String(row[YK_PAYMENT_COLUMN_.statusToken] || ''),
+      String(row[YK_PAYMENT_COLUMN_.amount] || ''),
+      String(row[YK_PAYMENT_COLUMN_.requestId] || '')
+    );
+  } finally {
+    lock.releaseLock();
   }
 }
 
