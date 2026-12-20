@@ -1097,6 +1097,14 @@ section {
   cursor: not-allowed;
 }
 
+.order-cart__notice {
+  width: 100%;
+  margin: 0;
+  color: var(--accent);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
 .order-cart__empty {
   display: flex;
   flex-direction: column;
