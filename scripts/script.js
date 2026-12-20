@@ -691,6 +691,7 @@ function requestProductStock(productId) {
           if (
             item &&
             PRODUCTS[item.id] &&
+            PRODUCTS[item.id].status === 'В наличии' &&
             Number.isInteger(item.quantity) &&
             item.quantity > 0 &&
             item.quantity <= CONFIG.MAX_QUANTITY
@@ -769,7 +770,7 @@ function requestProductStock(productId) {
                 <strong>${formatPrice(item.price * item.quantity)}</strong>
                 <button type="button" class="order-cart__quantity-btn" data-cart-action="decrease" data-product-id="${escapeHtml(item.id)}" aria-label="Уменьшить количество ${escapeHtml(item.name)}"${stockCheckInProgress.has(item.id) ? ' disabled' : ''}>−</button>
                 <span aria-label="Количество: ${item.quantity}">${item.quantity}</span>
-                <button type="button" class="order-cart__quantity-btn" data-cart-action="increase" data-product-id="${escapeHtml(item.id)}" aria-label="Увеличить количество ${escapeHtml(item.name)}"${item.quantity >= Math.min(CONFIG.MAX_QUANTITY, item.stock) || stockCheckInProgress.has(item.id) ? ' disabled' : ''}>+</button>
+                <button type="button" class="order-cart__quantity-btn" data-cart-action="increase" data-product-id="${escapeHtml(item.id)}" aria-label="Увеличить количество ${escapeHtml(item.name)}"${item.status !== 'В наличии' || item.quantity >= Math.min(CONFIG.MAX_QUANTITY, item.stock) || stockCheckInProgress.has(item.id) ? ' disabled' : ''}>+</button>
               </div>
             </div>
           </div>
@@ -813,6 +814,10 @@ function requestProductStock(productId) {
 
       try {
         const available = await refreshProductStock(productId);
+        if (PRODUCTS[productId].status !== 'В наличии') {
+          cartNotice = 'Этот товар больше недоступен для заказа.';
+          return;
+        }
         const currentQuantity = cart.get(productId) || 0;
 
         if (currentQuantity > available) {
@@ -881,6 +886,10 @@ function requestProductStock(productId) {
       try {
         const available = await refreshProductStock(productId);
         if (!cart.has(productId)) return;
+        if (PRODUCTS[productId].status !== 'В наличии') {
+          cartNotice = 'Этот товар больше недоступен для заказа.';
+          return;
+        }
         const currentQuantity = cart.get(productId) || 0;
 
         if (currentQuantity > available) {
