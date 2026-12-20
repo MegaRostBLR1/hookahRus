@@ -1277,17 +1277,27 @@ function reserveStockForPayment_(orderId, requestId, items) {
 
 
 function updateStockReservationStatus_(orderId, status) {
-  const sheet = getStockReservationsSheet_(getSpreadsheet_(), false);
-  if (!sheet || sheet.getLastRow() < 2) return;
-  const values = sheet.getDataRange().getValues();
+  const lock = LockService.getScriptLock();
+  const acquiredLock = !lock.hasLock();
 
-  for (let i = 1; i < values.length; i += 1) {
-    if (String(values[i][0] || '') !== orderId) continue;
-    if (String(values[i][4] || '') === 'Активен' || String(values[i][4] || '') === status) {
-      sheet.getRange(i + 1, 5).setValue(status);
+  if (acquiredLock) lock.waitLock(15000);
+
+  try {
+    const sheet = getStockReservationsSheet_(getSpreadsheet_(), false);
+    if (!sheet || sheet.getLastRow() < 2) return;
+    const values = sheet.getDataRange().getValues();
+
+    for (let i = 1; i < values.length; i += 1) {
+      if (String(values[i][0] || '') !== orderId) continue;
+      const currentStatus = String(values[i][4] || '');
+      if (currentStatus === 'Активен' || currentStatus === status) {
+        sheet.getRange(i + 1, 5).setValue(status);
+      }
     }
+    SpreadsheetApp.flush();
+  } finally {
+    if (acquiredLock) lock.releaseLock();
   }
-  SpreadsheetApp.flush();
 }
 
 
