@@ -42,7 +42,8 @@
     CART_STORAGE_KEY: 'e-hookah-cart',
     MAX_QUANTITY: 99,
     CATALOG_TIMEOUT_MS: 15000,
-    ORDER_TIMEOUT_MS: 20000
+    ORDER_TIMEOUT_MS: 20000,
+    STOCK_TIMEOUT_MS: 10000
   };
 
   const ORDER_ENDPOINT = CONFIG.CATALOG_ENDPOINT;
@@ -95,6 +96,7 @@
       const description = String(item['Описание'] || '').trim();
       const price = Number(item['Цена, RUB']);
       const status = String(item['Статус'] || '').trim();
+      const stock = Number(item['Доступно']);
       const desktopImage = String(item['Фото товара'] || '').trim();
       const mobileImage = String(item['Фото товара (мобильное)'] || '').trim() || desktopImage;
       const accessoriesDesktop = String(item['Фото комплектации'] || '').trim();
@@ -115,6 +117,8 @@
         !description ||
         !Number.isFinite(price) ||
         price < 0 ||
+        !Number.isInteger(stock) ||
+        stock < 0 ||
         !status ||
         !desktopImage ||
         !accessoriesDesktop
@@ -130,8 +134,9 @@
         name,
         description,
         price,
-        status,
-        statusClass: getStatusClass(status),
+        stock,
+        status: status === 'В наличии' && stock === 0 ? 'Нет в наличии' : status,
+        statusClass: getStatusClass(status === 'В наличии' && stock === 0 ? 'Нет в наличии' : status),
         image: {
           desktop: desktopImage,
           mobile: mobileImage,
@@ -232,6 +237,60 @@
     document.head.appendChild(script);
   }
 
+function requestProductStock(productId) {
+    return new Promise((resolve, reject) => {
+      const callbackName = 'eHookahStock_' + createOrderRequestId();
+      const script = document.createElement('script');
+      const url = new URL(CONFIG.CATALOG_ENDPOINT);
+      let finished = false;
+
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
+        window.clearTimeout(timeoutId);
+        delete window[callbackName];
+        script.remove();
+      };
+
+      const timeoutId = window.setTimeout(() => {
+        cleanup();
+        reject(new Error('Не удалось проверить наличие товара. Попробуйте ещё раз.'));
+      }, CONFIG.STOCK_TIMEOUT_MS);
+
+      url.searchParams.set('action', 'stock_check');
+      url.searchParams.set('product_id', productId);
+      url.searchParams.set('callback', callbackName);
+
+      window[callbackName] = (result) => {
+        if (finished) return;
+        cleanup();
+
+        if (!result || !result.success || !result.product ||
+            !Number.isInteger(Number(result.product.available)) ||
+            Number(result.product.available) < 0) {
+          reject(new Error(result && result.message
+            ? result.message
+            : 'Не удалось проверить наличие товара. Попробуйте ещё раз.'));
+          return;
+        }
+
+        resolve({
+          available: Number(result.product.available),
+          status: String(result.product.status || '')
+        });
+      };
+
+      script.onerror = () => {
+        cleanup();
+        reject(new Error('Не удалось проверить наличие товара. Попробуйте ещё раз.'));
+      };
+
+      script.src = url.toString();
+      document.head.appendChild(script);
+    });
+  }
+
+
   function escapeHtml(value) {
     return String(value)
       .replace(/&/g, '&amp;')
@@ -255,14 +314,14 @@
         </div>
         <div class="product-part info-main">
           <div class="info-content">
-            <span class="product-status ${escapeHtml(product.statusClass)}">${escapeHtml(product.status)}</span>
+            <span class="product-status ${escapeHtml(product.statusClass)}">${escapeHtml(product.status === 'В наличии' ? 'В наличии: ' + product.stock + ' шт.' : product.status)}</span>
             <h3>${escapeHtml(product.name)}</h3>
             <p>${escapeHtml(product.description)}</p>
             <div class="product-price-wrapper">
               <span class="price-label">Цена за комплект:</span>
               <span class="product-price">${formatPrice(product.price)}</span>
             </div>
-            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' ? ' disabled' : ''}>${product.status === 'В наличии' ? 'В корзину' : 'Недоступно'}</button>
+            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' || product.stock < 1 ? ' disabled' : ''}>${product.status === 'В наличии' && product.stock > 0 ? 'В корзину' : 'Недоступно'}</button>
           </div>
         </div>
         <div class="product-part photo-kit">
@@ -431,6 +490,8 @@
 
     orderFormInitialized = true;
     const cart = new Map();
+    const stockCheckInProgress = new Set();
+    let cartNotice = '';
     let lastFocusedElement = null;
     let isCartOpen = false;
     let activeRequestId = '';
@@ -697,26 +758,71 @@
                 <strong>${formatPrice(item.price * item.quantity)}</strong>
                 <button type="button" class="order-cart__quantity-btn" data-cart-action="decrease" data-product-id="${escapeHtml(item.id)}" aria-label="Уменьшить количество ${escapeHtml(item.name)}">−</button>
                 <span aria-label="Количество: ${item.quantity}">${item.quantity}</span>
-                <button type="button" class="order-cart__quantity-btn" data-cart-action="increase" data-product-id="${escapeHtml(item.id)}" aria-label="Увеличить количество ${escapeHtml(item.name)}"${item.quantity >= CONFIG.MAX_QUANTITY ? ' disabled' : ''}>+</button>
+                <button type="button" class="order-cart__quantity-btn" data-cart-action="increase" data-product-id="${escapeHtml(item.id)}" aria-label="Увеличить количество ${escapeHtml(item.name)}"${item.quantity >= Math.min(CONFIG.MAX_QUANTITY, item.stock) || stockCheckInProgress.has(item.id) ? ' disabled' : ''}>+</button>
               </div>
             </div>
           </div>
         `).join('');
       }
 
+      if (cartNotice) {
+        orderCartItems.insertAdjacentHTML(
+          'beforeend',
+          '<p class="order-cart__notice" role="status">' + escapeHtml(cartNotice) + '</p>'
+        );
+      }
+
       orderCartTotal.textContent = `${formatPrice(getCartTotal())}`;
     }
 
-    function addProduct(productId) {
+    async function refreshProductStock(productId) {
+      const stockInfo = await requestProductStock(productId);
       const product = PRODUCTS[productId];
-      if (!product || product.status !== 'В наличии') return;
-      const nextQuantity = Math.min((cart.get(productId) || 0) + 1, CONFIG.MAX_QUANTITY);
-      cart.set(productId, nextQuantity);
-      clearPendingPayment();
-      saveCart();
-      isCartOpen = true;
-      setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, window.innerWidth <= 600);
+      if (!product) throw new Error('Товар больше не доступен.');
+
+      product.stock = stockInfo.available;
+      product.status = stockInfo.status === 'В наличии' && stockInfo.available === 0
+        ? 'Нет в наличии'
+        : stockInfo.status;
+      product.statusClass = getStatusClass(product.status);
+      renderCatalog();
       renderCart();
+
+      return product.stock;
+    }
+
+    async function addProduct(productId) {
+      const product = PRODUCTS[productId];
+      if (!product || product.status !== 'В наличии' || stockCheckInProgress.has(productId)) return;
+
+      stockCheckInProgress.add(productId);
+      cartNotice = '';
+      renderCatalog();
+      renderCart();
+
+      try {
+        const available = await refreshProductStock(productId);
+        const currentQuantity = cart.get(productId) || 0;
+
+        if (available <= currentQuantity) {
+          cartNotice = available === 0
+            ? 'Этот товар закончился. Добавить его в корзину нельзя.'
+            : 'Доступно ' + available + ' шт. — это количество уже находится в корзине.';
+          return;
+        }
+
+        cart.set(productId, Math.min(currentQuantity + 1, CONFIG.MAX_QUANTITY));
+        clearPendingPayment();
+        saveCart();
+        isCartOpen = true;
+        setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, window.innerWidth <= 600);
+      } catch (error) {
+        cartNotice = error.message || 'Не удалось проверить остаток. Попробуйте ещё раз.';
+      } finally {
+        stockCheckInProgress.delete(productId);
+        renderCatalog();
+        renderCart();
+      }
     }
 
     function openCart() {
@@ -732,15 +838,43 @@
       renderCart();
     }
 
-    function updateQuantity(productId, delta) {
+    async function updateQuantity(productId, delta) {
       if (!cart.has(productId)) return;
-      const nextQuantity = cart.get(productId) + delta;
-      const quantity = Math.max(1, Math.min(nextQuantity, CONFIG.MAX_QUANTITY));
 
-      cart.set(productId, quantity);
-      clearPendingPayment();
-      saveCart();
+      if (delta < 0) {
+        const quantity = Math.max(1, cart.get(productId) - 1);
+        cart.set(productId, quantity);
+        cartNotice = '';
+        clearPendingPayment();
+        saveCart();
+        renderCart();
+        return;
+      }
+
+      if (stockCheckInProgress.has(productId)) return;
+      stockCheckInProgress.add(productId);
+      cartNotice = '';
       renderCart();
+
+      try {
+        const available = await refreshProductStock(productId);
+        const currentQuantity = cart.get(productId) || 0;
+
+        if (currentQuantity >= available || currentQuantity >= CONFIG.MAX_QUANTITY) {
+          cartNotice = 'Доступно ' + available + ' шт. — увеличить количество нельзя.';
+          return;
+        }
+
+        cart.set(productId, currentQuantity + 1);
+        clearPendingPayment();
+        saveCart();
+      } catch (error) {
+        cartNotice = error.message || 'Не удалось проверить остаток. Попробуйте ещё раз.';
+      } finally {
+        stockCheckInProgress.delete(productId);
+        renderCart();
+        renderCatalog();
+      }
     }
 
     function removeProduct(productId) {
