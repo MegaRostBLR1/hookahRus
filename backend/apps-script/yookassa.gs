@@ -197,6 +197,13 @@ function ykProcessWebhookLocked_(request) {
   var providerStatus = String(payment.status || '');
   var paidAt = payment.captured_at ? new Date(payment.captured_at) : new Date();
 
+  if (providerStatus !== 'canceled' && !paymentMeta.stockManaged) {
+    throw new Error(
+      'Незавершённый платёж создан до включения складского учёта. ' +
+      'Отмените его или выполните ручную сверку перед обработкой.'
+    );
+  }
+
   if (providerStatus === 'succeeded') {
     if (payment.paid !== true) {
       throw new Error('YooKassa reports succeeded without paid=true.');
@@ -899,6 +906,13 @@ function ykRefreshPaymentStatusLocked_(config, sheet, rowNumber, expectedOrderId
       config, sheet, rowNumber, paymentMeta.paidAt || new Date()
     );
     return currentStatus;
+  }
+
+  if (!paymentMeta.stockManaged) {
+    throw new Error(
+      'Незавершённый платёж создан до включения складского учёта. ' +
+      'Отмените его или выполните ручную сверку перед обработкой.'
+    );
   }
 
   var payment = ykApiRequest_(
