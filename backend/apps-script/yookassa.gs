@@ -1179,7 +1179,7 @@ function ykParseLegacyOrderItemsJson_(value) {
 }
 function ykRebuildLegacyOrderItems_(cart,expectedAmount,config) {
   if(!cart.length)return [];
-  var calculated=ykCalculateAmount_(cart,ykReadCatalog_(config));
+  var calculated=ykCalculateAmount_(cart,ykReadCatalog_(config),true);
   if(Number(calculated.amount).toFixed(2)!==Number(expectedAmount).toFixed(2))throw new Error('Старый платёж не содержит сохранённых цен, а текущий каталог уже отличается. Данные истории не изменены; состав этого платежа требует ручной проверки.');
   return calculated.items;
 }
@@ -1626,18 +1626,20 @@ function ykReadCatalog_(config) {
     name: headers.indexOf('Название'),
     price: headers.indexOf('Цена, ' + config.currency),
     status: headers.indexOf('Статус'),
-    visible: headers.indexOf('Показывать на сайте')
+    visible: headers.indexOf('Показывать на сайте'),
+    stock: headers.indexOf('Остаток')
   };
 
   if (indexes.id < 0 || indexes.name < 0 || indexes.price < 0 ||
-      indexes.status < 0 || indexes.visible < 0) {
+      indexes.status < 0 || indexes.visible < 0 || indexes.stock < 0) {
     throw ykPublicError_(
       'В каталоге должны быть столбцы «ID», «Название», «Цена, ' +
-      config.currency + '», «Статус» и «Показывать на сайте».'
+      config.currency + '», «Статус», «Показывать на сайте» и «Остаток».'
     );
   }
 
   var products = {};
+  var reservedQuantities = getActiveStockReservedQuantities_();
   values.slice(1).forEach(function(row, index) {
     var visible = String(row[indexes.visible] === null ? '' : row[indexes.visible])
       .trim()
@@ -1652,11 +1654,13 @@ function ykReadCatalog_(config) {
     var price = typeof rawPrice === 'number'
       ? rawPrice
       : Number(String(rawPrice).trim().replace(',', '.'));
+    var stock = Number(row[indexes.stock]);
 
     if (!id && !name) return;
 
     if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(id) || !name ||
-        !Number.isFinite(price) || price <= 0 || !status) {
+        !Number.isFinite(price) || price <= 0 || !status ||
+        !Number.isInteger(stock) || stock < 0) {
       console.warn('YooKassa catalog row skipped:', index + 2);
       return;
     }
@@ -1665,7 +1669,13 @@ function ykReadCatalog_(config) {
       throw ykPublicError_('В каталоге повторяется ID товара. Проверьте таблицу.');
     }
 
-    products[id] = { name: name, price: price, status: status };
+    products[id] = {
+      name: name,
+      price: price,
+      status: status,
+      stock: stock,
+      available: Math.max(0, stock - (reservedQuantities[id] || 0))
+    };
   });
 
   return products;
@@ -1736,7 +1746,7 @@ function ykValidateCart_(items) {
   });
 }
 
-function ykCalculateAmount_(cart, catalog) {
+function ykCalculateAmount_(cart, catalog, skipStockValidation) {
   var totalCents = 0;
   var items = [];
 
@@ -1744,6 +1754,12 @@ function ykCalculateAmount_(cart, catalog) {
     var product = catalog[item.id];
     if (!product || product.status !== 'В наличии') {
       throw ykPublicError_('Один из товаров недоступен. Обновите каталог.');
+    }
+    if (!skipStockValidation && item.quantity > product.stock) {
+      throw ykPublicError_(
+        'Недостаточно товара «' + product.name + '»: на складе ' +
+        product.stock + ' шт., в заказе — ' + item.quantity + ' шт.'
+      );
     }
 
     var unitPriceCents = Math.round(product.price * 100);
