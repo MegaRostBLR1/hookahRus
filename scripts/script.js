@@ -136,7 +136,8 @@
         description,
         price,
         stock,
-        status: status === 'В наличии' && stock === 0 ? 'Нет в наличии' : status,
+        status,
+        availabilityStatus: status === 'В наличии' && stock === 0 ? 'Нет в наличии' : status,
         statusClass: getStatusClass(status === 'В наличии' && stock === 0 ? 'Нет в наличии' : status),
         image: {
           desktop: desktopImage,
@@ -315,14 +316,14 @@ function requestProductStock(productId) {
         </div>
         <div class="product-part info-main">
           <div class="info-content">
-            <span class="product-status ${escapeHtml(product.statusClass)}">${escapeHtml(product.status === 'В наличии' ? 'В наличии: ' + product.stock + ' шт.' : product.status)}</span>
+            <span class="product-status ${escapeHtml(product.statusClass)}">${escapeHtml(product.availabilityStatus === 'В наличии' ? 'В наличии: ' + product.stock + ' шт.' : product.availabilityStatus)}</span>
             <h3>${escapeHtml(product.name)}</h3>
             <p>${escapeHtml(product.description)}</p>
             <div class="product-price-wrapper">
               <span class="price-label">Цена за комплект:</span>
               <span class="product-price">${formatPrice(product.price)}</span>
             </div>
-            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' || product.stock < 1 || stockCheckInProgress.has(id) ? ' disabled' : ''}>${stockCheckInProgress.has(id) ? 'Проверяем...' : product.status === 'В наличии' && product.stock > 0 ? 'В корзину' : 'Недоступно'}</button>
+            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' || stockCheckInProgress.has(id) ? ' disabled' : ''}>${stockCheckInProgress.has(id) ? 'Проверяем...' : product.status !== 'В наличии' ? 'Недоступно' : product.stock > 0 ? 'В корзину' : 'Проверить наличие'}</button>
           </div>
         </div>
         <div class="product-part photo-kit">
@@ -793,10 +794,11 @@ function requestProductStock(productId) {
       if (!product) throw new Error('Товар больше не доступен.');
 
       product.stock = stockInfo.available;
-      product.status = stockInfo.status === 'В наличии' && stockInfo.available === 0
+      product.status = stockInfo.status;
+      product.availabilityStatus = stockInfo.status === 'В наличии' && stockInfo.available === 0
         ? 'Нет в наличии'
         : stockInfo.status;
-      product.statusClass = getStatusClass(product.status);
+      product.statusClass = getStatusClass(product.availabilityStatus);
       renderCatalog();
       renderCart();
 
