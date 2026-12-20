@@ -1591,6 +1591,9 @@ function ykGetConfig_() {
   var configuredPaymentsSheetName = String(
     properties.getProperty('YK_PAYMENTS_SHEET_NAME') || ''
   ).trim();
+  var primarySpreadsheetId = String(
+    properties.getProperty('SPREADSHEET_ID') || ''
+  ).trim();
   var config = {
     enabled: properties.getProperty('YK_PAYMENTS_ENABLED') === 'true',
     mode: properties.getProperty('YK_MODE') || '',
@@ -1599,8 +1602,8 @@ function ykGetConfig_() {
     currency: properties.getProperty('YK_CURRENCY') || '',
     returnUrl: properties.getProperty('YK_RETURN_URL') || '',
     spreadsheetId: properties.getProperty('YK_CATALOG_SPREADSHEET_ID') ||
-      properties.getProperty('SPREADSHEET_ID') || '',
-    catalogSheetName: properties.getProperty('YK_CATALOG_SHEET_NAME') || 'Каталог',
+      primarySpreadsheetId,
+    catalogSheetName: properties.getProperty('YK_CATALOG_SHEET_NAME') || CONFIG.CATALOG_SHEET_NAME,
     paymentsSheetName:
       !configuredPaymentsSheetName || configuredPaymentsSheetName === 'YK_Payments'
         ? 'Оплачен онлайн'
@@ -1630,8 +1633,17 @@ function ykGetConfig_() {
     throw ykPublicError_('Не настроен адрес возврата тестовой оплаты.');
   }
 
-  if (!config.spreadsheetId) {
+  if (!primarySpreadsheetId) {
     throw ykPublicError_('Не настроена рабочая Google Таблица.');
+  }
+
+  if (config.spreadsheetId !== primarySpreadsheetId ||
+      config.catalogSheetName !== CONFIG.CATALOG_SHEET_NAME) {
+    throw ykPublicError_(
+      'Для складского учёта каталог YooKassa должен использовать тот же Google Spreadsheet ' +
+      'и лист «' + CONFIG.CATALOG_SHEET_NAME + '», что и основной каталог сайта. ' +
+      'Проверьте YK_CATALOG_SPREADSHEET_ID и YK_CATALOG_SHEET_NAME.'
+    );
   }
 
   return config;
