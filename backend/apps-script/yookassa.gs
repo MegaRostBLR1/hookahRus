@@ -215,6 +215,9 @@ function ykProcessWebhook_(request) {
     sheet.getRange(
       paymentRowNumber, YK_PAYMENT_COLUMN_.providerStatus + 1
     ).setValue('canceled');
+    if (paymentMeta.stockManaged) {
+      updateStockReservationStatus_(expectedOrderId, 'Освобождён');
+    }
     ykSetPaymentMeta_(metaSheet, expectedOrderId, {
       paidAt: '',
       lastError: ''
@@ -490,16 +493,12 @@ function ykCreatePayment_(request) {
   lock.waitLock(15000);
 
   try {
-    var catalog = ykReadCatalog_(config);
-    var calculated = ykCalculateAmount_(cart, catalog);
     var sheet = ykGetPaymentsSheet_(config);
     var metaSheet = ykGetPaymentMetaSheet_(config);
     var existing = ykFindPaymentByRequestId_(sheet, requestId, metaSheet);
 
     if (existing) {
-      var sameOrder = existing.amount === calculated.amount &&
-        existing.currency === config.currency &&
-        existing.cartItems === ykBuildCartText_(cart) &&
+      var sameOrder = existing.cartItems === ykBuildCartText_(cart) &&
         existing.customerName === customer.name &&
         existing.customerPhone === customer.phone &&
         existing.customerAddress === customer.address &&
@@ -527,12 +526,20 @@ function ykCreatePayment_(request) {
         );
       }
 
+      // Re-create/retry only after the stock has been reserved for this exact order.
+      reserveStockForPayment_(existing.orderId, requestId, cart);
+      ykSetPaymentMeta_(metaSheet, existing.orderId, {
+        stockManaged: true,
+        cartItems: ykBuildCartText_(cart)
+      });
+
       return ykSendPayment_(
         config, sheet, existing.row, existing.orderId, existing.idempotenceKey,
         existing.statusToken, existing.amount, requestId
       );
     }
 
+    var calculated = ykCalculateAmount_(cart, ykReadCatalog_(config));
     var orderId = Utilities.getUuid();
     var idempotenceKey = Utilities.getUuid();
     var statusToken = Utilities.getUuid() + Utilities.getUuid();
@@ -554,13 +561,19 @@ function ykCreatePayment_(request) {
     paymentRow[YK_PAYMENT_COLUMN_.idempotenceKey] = idempotenceKey;
     paymentRow[YK_PAYMENT_COLUMN_.statusToken] = statusToken;
     sheet.appendRow(paymentRow);
+
     ykSetPaymentMeta_(metaSheet, orderId, {
       testMode: true,
       cartItems: ykBuildCartText_(cart),
       paidAt: '',
       lastError: '',
-      orderSyncStatus: ''
+      orderSyncStatus: '',
+      stockManaged: false
     });
+
+    // Payment creation cannot start until every requested unit is reserved.
+    reserveStockForPayment_(orderId, requestId, cart);
+    ykSetPaymentMeta_(metaSheet, orderId, { stockManaged: true });
     ykFormatPaymentsSheet_(sheet);
 
     return ykSendPayment_(
@@ -622,8 +635,11 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
       try {
         ykProcessSuccessfulPayment_(config, sheet, rowNumber, paidAt);
       } catch (processingError) {
-        console.error('Unable to process notifications for immediately paid YooKassa payment:', processingError);
+        console.error('Unable to process inventory/notifications for immediately paid YooKassa payment:', processingError);
+        throw processingError;
       }
+    } else if (response.status === 'canceled') {
+      updateStockReservationStatus_(orderId, 'Освобождён');
     }
 
     return {
@@ -835,6 +851,9 @@ function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
     ykProcessSuccessfulPayment_(config, sheet, rowNumber, paidAt);
   } else if (payment.status === 'canceled') {
     nextStatus = 'canceled';
+    if (paymentMeta.stockManaged) {
+      updateStockReservationStatus_(expectedOrderId, 'Освобождён');
+    }
     ykSetPaymentMeta_(metaSheet, expectedOrderId, { paidAt: '' });
   } else if (payment.status === 'waiting_for_capture') {
     nextStatus = 'waiting_for_capture';
@@ -879,6 +898,11 @@ function ykProcessSuccessfulPayment_(config, paymentSheet, paymentRowNumber, pai
 
     var paymentMeta = ykGetPaymentMeta_(metaSheet, orderId);
     var paidAtValue = paidAt || paymentMeta.paidAt || new Date();
+
+    if (paymentMeta.stockManaged) {
+      var reservedCart = ykParseCartText_(paymentMeta.cartItems);
+      commitStockForOrder_(orderId, 'payment', reservedCart);
+    }
 
     ykSetPaymentMeta_(metaSheet, orderId, {
       paidAt: paidAtValue,
