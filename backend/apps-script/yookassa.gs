@@ -723,8 +723,7 @@ function ykReconcilePendingPayments_() {
     var needsSellerTelegram = status === 'succeeded' && ykShouldRetryReceiptEmail_(telegramStatus);
     var needsSellerEmail = status === 'succeeded' && ykShouldRetryReceiptEmail_(sellerEmailStatus);
     var needsStatusRefresh = status === 'pending' || status === 'waiting_for_capture';
-    var needsCreationRetry = !paymentId &&
-      status === 'creation_failed' &&
+    var needsCreationRetry = status === 'creation_failed' &&
       paymentMeta.stockManaged;
 
     if ((!paymentId && !needsCreationRetry) || (!needsReceipt &&
@@ -763,7 +762,13 @@ function ykRetryFailedPaymentCreation_(config, sheet, rowNumber) {
     var status = String(row[YK_PAYMENT_COLUMN_.providerStatus] || '');
     var paymentId = String(row[YK_PAYMENT_COLUMN_.paymentId] || '');
 
-    if (status !== 'creation_failed' || paymentId) return null;
+    if (status !== 'creation_failed') return null;
+
+    if (paymentId) {
+      return ykRefreshPaymentStatus_(
+        config, sheet, rowNumber, String(row[YK_PAYMENT_COLUMN_.orderId] || '')
+      );
+    }
 
     // Reusing the original Idempotence-Key returns the original payment if YooKassa
     // created it before the network response was lost.
