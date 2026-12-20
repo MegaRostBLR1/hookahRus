@@ -113,6 +113,20 @@ function ykRoutePost_(e) {
  * from the authenticated YooKassa API before any local state is changed.
  */
 function ykProcessWebhook_(request) {
+  var lock = LockService.getScriptLock();
+  var acquiredLock = !lock.hasLock();
+
+  if (acquiredLock) lock.waitLock(15000);
+
+  try {
+    return ykProcessWebhookLocked_(request);
+  } finally {
+    if (acquiredLock) lock.releaseLock();
+  }
+}
+
+
+function ykProcessWebhookLocked_(request) {
   var properties = PropertiesService.getScriptProperties();
   var expectedToken = String(properties.getProperty('YK_WEBHOOK_SECRET') || '');
   var providedToken = String(request.webhook_token || '');
@@ -816,6 +830,20 @@ function ykGetPublicPaymentStatus_(orderId, statusToken) {
  * Only authenticated API data can move the local record to a final state.
  */
 function ykRefreshPaymentStatus_(config, sheet, rowNumber, expectedOrderId) {
+  var lock = LockService.getScriptLock();
+  var acquiredLock = !lock.hasLock();
+
+  if (acquiredLock) lock.waitLock(15000);
+
+  try {
+    return ykRefreshPaymentStatusLocked_(config, sheet, rowNumber, expectedOrderId);
+  } finally {
+    if (acquiredLock) lock.releaseLock();
+  }
+}
+
+
+function ykRefreshPaymentStatusLocked_(config, sheet, rowNumber, expectedOrderId) {
   var row = sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).getValues()[0];
   var metaSheet = ykGetPaymentMetaSheet_(config);
   var paymentMeta = ykGetPaymentMeta_(metaSheet, expectedOrderId);
