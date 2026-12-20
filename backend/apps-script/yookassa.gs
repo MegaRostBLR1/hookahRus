@@ -635,8 +635,9 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
       try {
         ykProcessSuccessfulPayment_(config, sheet, rowNumber, paidAt);
       } catch (processingError) {
+        // The provider already confirmed payment. Keep the provider status intact;
+        // the webhook/status reconciliation will retry the idempotent stock commit.
         console.error('Unable to process inventory/notifications for immediately paid YooKassa payment:', processingError);
-        throw processingError;
       }
     } else if (response.status === 'canceled') {
       updateStockReservationStatus_(orderId, 'Освобождён');
