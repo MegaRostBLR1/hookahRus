@@ -513,6 +513,11 @@ function ykCreatePayment_(request) {
 
       if (existing.paymentId && existing.confirmationUrl &&
           (existing.providerStatus === 'pending' || existing.providerStatus === 'waiting_for_capture')) {
+        if (!existing.stockManaged) {
+          throw ykPublicError_(
+            'Этот платёж создан до включения складского учёта. Отмените незавершённый платёж и создайте новый заказ.'
+          );
+        }
         return ykPaymentResponse_(existing, true);
       }
 
@@ -1913,6 +1918,7 @@ function ykFindPaymentByRequestId_(sheet, requestId, metaSheet) {
       confirmationUrl: String(row[YK_PAYMENT_COLUMN_.confirmationUrl]),
       cartItems: meta.cartItems,
       testMode: meta.testMode,
+      stockManaged: meta.stockManaged,
       paidAt: meta.paidAt,
       statusToken: String(row[YK_PAYMENT_COLUMN_.statusToken]),
       customerName: String(row[YK_PAYMENT_COLUMN_.customerName]),
