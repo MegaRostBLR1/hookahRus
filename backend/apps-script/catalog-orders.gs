@@ -30,7 +30,8 @@ const CONFIG = {
     'Фото комплектации',
     'Фото комплектации (мобильное)',
     'Порядок',
-    'Показывать на сайте'
+    'Показывать на сайте',
+    'Остаток'
   ],
 
   // Заголовки листа "Заявка".
@@ -64,45 +65,53 @@ const CONFIG = {
  * /exec?callback=eHookahCatalog_123
  */
 function doGet(e) {
+  const params = e && e.parameter ? e.parameter : {};
+  const callback = String(params.callback || '').trim();
+
   try {
     if (typeof ykRouteGet_ === 'function') {
       const paymentResponse = ykRouteGet_(e);
       if (paymentResponse) return paymentResponse;
     }
 
-    const catalog = getCatalog();
+    let response;
+    if (params.action === 'stock_check') {
+      const productId = String(params.product_id || '').trim();
+      const product = getCatalog().find(function(item) {
+        return item['ID'] === productId;
+      });
 
-    const callback =
-      e &&
-      e.parameter &&
-      e.parameter.callback
-        ? String(e.parameter.callback).trim()
-        : '';
+      response = product
+        ? { success: true, product: {
+            id: product['ID'],
+            available: product['Доступно'],
+            status: product['Статус']
+          } }
+        : { success: false, message: 'Товар не найден или больше не доступен.' };
+    } else {
+      response = getCatalog();
+    }
 
     if (callback) {
       if (!isValidJsonpCallback(callback)) {
-        return createJsonResponse({
-          success: false,
-          error: 'Invalid callback'
-        });
+        return createJsonResponse({ success: false, error: 'Invalid callback' });
       }
-
       return ContentService
-        .createTextOutput(
-          callback + '(' + JSON.stringify(catalog) + ');'
-        )
+        .createTextOutput(callback + '(' + JSON.stringify(response) + ');')
         .setMimeType(ContentService.MimeType.JAVASCRIPT);
     }
 
-    return createJsonResponse(catalog);
-
+    return createJsonResponse(response);
   } catch (error) {
     console.error('GET error:', error);
+    const response = { success: false, error: 'Не удалось получить данные о наличии.' };
 
-    return createJsonResponse({
-      success: false,
-      error: 'Не удалось загрузить каталог.'
-    });
+    if (callback && isValidJsonpCallback(callback)) {
+      return ContentService
+        .createTextOutput(callback + '(' + JSON.stringify(response) + ');')
+        .setMimeType(ContentService.MimeType.JAVASCRIPT);
+    }
+    return createJsonResponse(response);
   }
 }
 
@@ -666,6 +675,7 @@ function getCatalog() {
   const indexes = getHeaderIndexes(headers);
   const products = [];
   const usedIds = new Set();
+  const reservedQuantities = getActiveStockReservedQuantities_();
 
   for (let i = 1; i < values.length; i++) {
     const row = values[i];
@@ -691,6 +701,8 @@ function getCatalog() {
       'Описание': String(row[indexes['Описание']] || '').trim(),
       'Цена, RUB': parsePrice(row[indexes['Цена, RUB']]),
       'Статус': String(row[indexes['Статус']] || '').trim(),
+      'Остаток': Number(row[indexes['Остаток']]),
+      'Доступно': Math.max(0, Number(row[indexes['Остаток']]) - (reservedQuantities[id] || 0)),
       'Фото товара': String(row[indexes['Фото товара']] || '').trim(),
       'Фото товара (мобильное)': String(row[indexes['Фото товара (мобильное)']] || '').trim(),
       'Фото комплектации': String(row[indexes['Фото комплектации']] || '').trim(),
@@ -765,6 +777,7 @@ function isValidCatalogProduct(product) {
   if (!product['Фото товара']) return false;
   if (!product['Фото комплектации']) return false;
   if (!Number.isFinite(product['Порядок'])) return false;
+  if (!Number.isInteger(product['Остаток']) || product['Остаток'] < 0) return false;
 
   return true;
 }
@@ -1068,16 +1081,353 @@ function buildOrder(payload, catalog) {
 
 
 /**
- * Проверяет доступность товара.
+ * Складской учёт. Вызывать setupInventoryTracking один раз после обновления Apps Script.
  */
-function isProductAvailable(product) {
-  const status = String(
-    product['Статус'] || ''
-  )
-    .trim()
-    .toLowerCase();
+function setupInventoryTracking() {
+  const spreadsheet = getSpreadsheet_();
+  const catalog = spreadsheet.getSheetByName(CONFIG.CATALOG_SHEET_NAME);
+  if (!catalog) throw new Error('Лист «Каталог» не найден.');
 
-  return status === 'в наличии';
+  const width = Math.max(catalog.getLastColumn(), 1);
+  const headers = catalog.getRange(1, 1, 1, width).getDisplayValues()[0]
+    .map(function(value) { return String(value || '').trim(); });
+  let stockColumn = headers.indexOf('Остаток') + 1;
+
+  if (!stockColumn) {
+    stockColumn = width + 1;
+    catalog.getRange(1, stockColumn).setValue('Остаток');
+  }
+
+  const lastRow = catalog.getLastRow();
+  if (lastRow > 1) {
+    const range = catalog.getRange(2, stockColumn, lastRow - 1, 1);
+    range.setValues(range.getValues().map(function(row) {
+      return [row[0] === '' || row[0] === null ? 0 : row[0]];
+    }));
+    range.setNumberFormat('0');
+  }
+
+  getStockReservationsSheet_(spreadsheet, true);
+  getStockMovementsSheet_(spreadsheet, true);
+  SpreadsheetApp.flush();
+  return 'Склад подготовлен. Заполните реальные значения в колонке «Остаток».';
+}
+
+
+function getInventorySnapshot_() {
+  const spreadsheet = getSpreadsheet_();
+  const sheet = spreadsheet.getSheetByName(CONFIG.CATALOG_SHEET_NAME);
+  if (!sheet) throw new Error('Лист «Каталог» не найден.');
+
+  const values = sheet.getDataRange().getValues();
+  if (values.length < 2) return {};
+  const headers = values[0].map(function(value) { return String(value || '').trim(); });
+  const indexes = {
+    id: headers.indexOf('ID'),
+    name: headers.indexOf('Название'),
+    status: headers.indexOf('Статус'),
+    stock: headers.indexOf('Остаток')
+  };
+
+  if (indexes.id < 0 || indexes.name < 0 || indexes.status < 0 || indexes.stock < 0) {
+    throw new Error('В каталоге отсутствует колонка «Остаток». Запустите setupInventoryTracking().');
+  }
+
+  const reserved = getActiveStockReservedQuantities_();
+  const inventory = {};
+  values.slice(1).forEach(function(row, index) {
+    const id = String(row[indexes.id] || '').trim();
+    if (!id) return;
+    const stock = Number(row[indexes.stock]);
+    if (!Number.isInteger(stock) || stock < 0) {
+      throw new Error('Некорректный остаток товара «' +
+        String(row[indexes.name] || id) + '». Укажите целое число не меньше нуля.');
+    }
+    inventory[id] = {
+      id: id,
+      name: String(row[indexes.name] || '').trim(),
+      status: String(row[indexes.status] || '').trim(),
+      stock: stock,
+      available: Math.max(0, stock - (reserved[id] || 0)),
+      rowNumber: index + 2,
+      stockColumn: indexes.stock + 1
+    };
+  });
+  return inventory;
+}
+
+
+function getActiveStockReservedQuantities_() {
+  const sheet = getSpreadsheet_().getSheetByName('Резервы склада');
+  const reserved = {};
+  if (!sheet || sheet.getLastRow() < 2) return reserved;
+
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0].map(function(value) { return String(value || '').trim(); });
+  const idColumn = headers.indexOf('ID товара');
+  const quantityColumn = headers.indexOf('Количество');
+  const statusColumn = headers.indexOf('Статус');
+  if (idColumn < 0 || quantityColumn < 0 || statusColumn < 0) {
+    throw new Error('Структура листа «Резервы склада» повреждена.');
+  }
+
+  values.slice(1).forEach(function(row) {
+    if (String(row[statusColumn] || '') !== 'Активен') return;
+    const id = String(row[idColumn] || '').trim();
+    const quantity = Number(row[quantityColumn]);
+    if (id && Number.isInteger(quantity) && quantity > 0) {
+      reserved[id] = (reserved[id] || 0) + quantity;
+    }
+  });
+  return reserved;
+}
+
+
+function getStockReservationsSheet_(spreadsheet, createIfMissing) {
+  const headers = ['ID заказа', 'ID запроса', 'ID товара', 'Количество', 'Статус', 'Создан', 'Истекает'];
+  let sheet = spreadsheet.getSheetByName('Резервы склада');
+
+  if (!sheet && createIfMissing) {
+    sheet = spreadsheet.insertSheet('Резервы склада');
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+    sheet.hideSheet();
+  }
+  if (sheet) {
+    const actual = sheet.getRange(1, 1, 1, headers.length).getDisplayValues()[0]
+      .map(function(value) { return String(value || '').trim(); });
+    if (!headers.every(function(value, index) { return actual[index] === value; })) {
+      throw new Error('Структура листа «Резервы склада» не распознана.');
+    }
+  }
+  return sheet;
+}
+
+
+function getStockMovementsSheet_(spreadsheet, createIfMissing) {
+  const headers = ['ID операции', 'ID заказа', 'Тип заказа', 'ID товара', 'Количество',
+    'Остаток до', 'Остаток после', 'Статус', 'Дата'];
+  let sheet = spreadsheet.getSheetByName('Движение склада');
+
+  if (!sheet && createIfMissing) {
+    sheet = spreadsheet.insertSheet('Движение склада');
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+    sheet.hideSheet();
+  }
+  if (sheet) {
+    const actual = sheet.getRange(1, 1, 1, headers.length).getDisplayValues()[0]
+      .map(function(value) { return String(value || '').trim(); });
+    if (!headers.every(function(value, index) { return actual[index] === value; })) {
+      throw new Error('Структура листа «Движение склада» не распознана.');
+    }
+  }
+  return sheet;
+}
+
+
+function assertStockAvailable_(items) {
+  const inventory = getInventorySnapshot_();
+  items.forEach(function(item) {
+    const product = inventory[item.id];
+    if (!product || product.status.trim().toLowerCase() !== 'в наличии') {
+      throw createPublicError_('Товар больше недоступен. Обновите каталог.');
+    }
+    if (item.quantity > product.available) {
+      throw createPublicError_(
+        'Недостаточно товара «' + product.name + '»: доступно ' +
+        product.available + ' шт., в заказе — ' + item.quantity + ' шт.'
+      );
+    }
+  });
+  return inventory;
+}
+
+
+function reserveStockForPayment_(orderId, requestId, items) {
+  const spreadsheet = getSpreadsheet_();
+  const sheet = getStockReservationsSheet_(spreadsheet, true);
+  const rows = sheet.getDataRange().getValues().slice(1);
+  const existing = rows.filter(function(row) { return String(row[0] || '') === orderId; });
+
+  if (existing.length) {
+    const stored = existing.map(function(row) {
+      return { id: String(row[2] || ''), quantity: Number(row[3]) };
+    }).sort(function(a, b) { return a.id.localeCompare(b.id); });
+    const requested = items.map(function(item) {
+      return { id: item.id, quantity: item.quantity };
+    }).sort(function(a, b) { return a.id.localeCompare(b.id); });
+
+    if (JSON.stringify(stored) !== JSON.stringify(requested)) {
+      throw createPublicError_('Состав резерва не совпадает с текущим заказом.');
+    }
+    if (existing.some(function(row) { return String(row[4] || '') === 'Освобождён'; })) {
+      throw createPublicError_('Резерв этого заказа уже освобождён. Создайте новый заказ.');
+    }
+    return;
+  }
+
+  assertStockAvailable_(items);
+  const createdAt = new Date();
+  const newRows = items.map(function(item) {
+    return [orderId, requestId, item.id, item.quantity, 'Активен', createdAt, ''];
+  });
+  sheet.getRange(sheet.getLastRow() + 1, 1, newRows.length, newRows[0].length).setValues(newRows);
+  SpreadsheetApp.flush();
+}
+
+
+function updateStockReservationStatus_(orderId, status) {
+  const lock = LockService.getScriptLock();
+  const acquiredLock = !lock.hasLock();
+
+  if (acquiredLock) lock.waitLock(15000);
+
+  try {
+    const sheet = getStockReservationsSheet_(getSpreadsheet_(), false);
+    if (!sheet || sheet.getLastRow() < 2) return;
+    const values = sheet.getDataRange().getValues();
+
+    for (let i = 1; i < values.length; i += 1) {
+      if (String(values[i][0] || '') !== orderId) continue;
+      const currentStatus = String(values[i][4] || '');
+      if (currentStatus === 'Активен' || currentStatus === status) {
+        sheet.getRange(i + 1, 5).setValue(status);
+      }
+    }
+    SpreadsheetApp.flush();
+  } finally {
+    if (acquiredLock) lock.releaseLock();
+  }
+}
+
+
+function applyStockMovement_(orderId, orderType, item) {
+  const spreadsheet = getSpreadsheet_();
+  const movements = getStockMovementsSheet_(spreadsheet, true);
+  const operationId = orderType + ':' + orderId + ':' + item.id;
+  const lastRow = movements.getLastRow();
+  let movementRow = 0;
+
+  if (lastRow >= 2) {
+    const match = movements.getRange(2, 1, lastRow - 1, 1)
+      .createTextFinder(operationId).matchCase(true).matchEntireCell(true).findNext();
+    if (match) movementRow = match.getRow();
+  }
+
+  let product = getInventorySnapshot_()[item.id];
+  if (!product) throw createPublicError_('Товар «' + item.id + '» отсутствует в каталоге.');
+
+  if (!movementRow) {
+    if (product.stock < item.quantity) {
+      throw createPublicError_('Недостаточно физического остатка товара «' + product.name + '».');
+    }
+    movements.appendRow([
+      operationId, orderId, orderType, item.id, item.quantity,
+      product.stock, product.stock - item.quantity, 'Ожидает применения', new Date()
+    ]);
+    SpreadsheetApp.flush();
+    movementRow = movements.getLastRow();
+  }
+
+  const movement = movements.getRange(movementRow, 1, 1, 9).getValues()[0];
+  const beforeStock = Number(movement[5]);
+  const afterStock = Number(movement[6]);
+  if (Number(movement[4]) !== item.quantity) {
+    throw new Error('Количество в журнале складских операций не совпадает с заказом.');
+  }
+  if (String(movement[7] || '') === 'Применено') return;
+
+  product = getInventorySnapshot_()[item.id];
+  if (product.stock === afterStock) {
+    movements.getRange(movementRow, 8).setValue('Применено');
+    SpreadsheetApp.flush();
+    return;
+  }
+  if (product.stock !== beforeStock) {
+    throw new Error('Остаток товара «' + product.name +
+      '» изменился во время незавершённой операции. Требуется сверка склада.');
+  }
+
+  spreadsheet.getSheetByName(CONFIG.CATALOG_SHEET_NAME)
+    .getRange(product.rowNumber, product.stockColumn).setValue(afterStock);
+  SpreadsheetApp.flush();
+  movements.getRange(movementRow, 8).setValue('Применено');
+  SpreadsheetApp.flush();
+}
+
+
+function commitStockForOrder_(orderId, orderType, items) {
+  items.forEach(function(item) { applyStockMovement_(orderId, orderType, item); });
+  if (orderType === 'payment') updateStockReservationStatus_(orderId, 'Списан');
+}
+
+
+function parseStockComposition_(value) {
+  let items;
+  try { items = JSON.parse(String(value || '')); }
+  catch (error) { throw new Error('Не удалось прочитать состав складской операции из заявки.'); }
+
+  if (!Array.isArray(items) || !items.length) {
+    throw new Error('В заявке отсутствует состав складской операции.');
+  }
+  return items.map(function(item) {
+    const id = String(item && item.id || '').trim();
+    const quantity = Number(item && item.quantity);
+    if (!isValidProductId_(id) || !Number.isInteger(quantity) || quantity < 1) {
+      throw new Error('Состав складской операции в заявке повреждён.');
+    }
+    return { id: id, quantity: quantity };
+  });
+}
+
+
+function ensureOrderStockColumns_(sheet) {
+  const required = [CONFIG.ORDER_REQUEST_ID_HEADER, 'Состав склада', 'Статус списания склада'];
+  let width = Math.max(sheet.getLastColumn(), CONFIG.ORDER_HEADERS.length);
+  const headers = sheet.getRange(1, 1, 1, width).getDisplayValues()[0]
+    .map(function(value) { return String(value || '').trim(); });
+  const indexes = {};
+
+  required.forEach(function(header) {
+    let index = headers.indexOf(header);
+    if (index < 0) {
+      width += 1;
+      sheet.getRange(1, width).setValue(header);
+      headers.push(header);
+      index = width - 1;
+    }
+    indexes[header] = index + 1;
+    try { sheet.hideColumns(index + 1); } catch (error) {}
+  });
+  return indexes;
+}
+
+
+function findOrderRowByRequestId_(sheet, requestIdColumn, requestId) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+  const match = sheet.getRange(2, requestIdColumn, lastRow - 1, 1)
+    .createTextFinder(requestId).matchCase(true).matchEntireCell(true).findNext();
+  return match ? match.getRow() : 0;
+}
+
+
+function completeSavedOrderStockMovement_(sheet, rowNumber) {
+  const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn())
+    .getDisplayValues()[0].map(function(value) { return String(value || '').trim(); });
+  const compositionColumn = headers.indexOf('Состав склада') + 1;
+  const statusColumn = headers.indexOf('Статус списания склада') + 1;
+  if (!compositionColumn || !statusColumn) return;
+
+  const composition = String(sheet.getRange(rowNumber, compositionColumn).getValue() || '');
+  const status = String(sheet.getRange(rowNumber, statusColumn).getValue() || '');
+  if (!composition || status === 'Списано') return;
+
+  const orderId = String(sheet.getRange(rowNumber, 2).getValue() || '').trim();
+  commitStockForOrder_(orderId, 'request', parseStockComposition_(composition));
+  sheet.getRange(rowNumber, statusColumn).setValue('Списано');
+  SpreadsheetApp.flush();
 }
 
 
@@ -1114,45 +1464,26 @@ function saveOrder(order, requestId) {
       throw new Error('Структура листа "Заявка" не соответствует ожидаемой.');
     }
 
-    const headerWidth = Math.max(
-      sheet.getLastColumn(),
-      CONFIG.ORDER_HEADERS.length
-    );
+    const internalColumns = ensureOrderStockColumns_(sheet);
+    const requestIdColumn = internalColumns[CONFIG.ORDER_REQUEST_ID_HEADER];
+    const compositionColumn = internalColumns['Состав склада'];
+    const stockStatusColumn = internalColumns['Статус списания склада'];
 
-    const headers = sheet
-      .getRange(1, 1, 1, headerWidth)
-      .getDisplayValues()[0]
-      .map(function(value) {
-        return String(value).trim();
-      });
+    const existingOrderRow = findOrderRowByRequestId_(sheet, requestIdColumn, requestId);
+    if (existingOrderRow) {
+      const existingOrderId = String(sheet.getRange(existingOrderRow, 2).getValue() || '').trim();
+      const stockStatus = String(sheet.getRange(existingOrderRow, stockStatusColumn).getValue() || '');
+      const stockComposition = String(sheet.getRange(existingOrderRow, compositionColumn).getValue() || '');
 
-    let requestIdColumn = headers.indexOf(CONFIG.ORDER_REQUEST_ID_HEADER) + 1;
-
-    if (requestIdColumn === 0) {
-      requestIdColumn = headerWidth + 1;
-      sheet.getRange(1, requestIdColumn)
-        .setValue(CONFIG.ORDER_REQUEST_ID_HEADER);
-
-      try {
-        sheet.hideColumns(requestIdColumn);
-      } catch (error) {
-        console.warn('Не удалось скрыть служебную колонку ID запроса.');
+      if (stockComposition && stockStatus !== 'Списано') {
+        completeSavedOrderStockMovement_(sheet, existingOrderRow);
+        return { duplicate: false, recovered: true, orderId: existingOrderId };
       }
+
+      return { duplicate: true, orderId: existingOrderId };
     }
 
-    const existingOrderId = findOrderByRequestId_(
-      sheet,
-      requestIdColumn,
-      requestId
-    );
-
-    if (existingOrderId) {
-      return {
-        duplicate: true,
-        orderId: existingOrderId
-      };
-    }
-
+    assertStockAvailable_(order.items);
     enforceOrderRateLimit_(order.phone);
 
     const itemsText = order.items
@@ -1173,7 +1504,7 @@ function saveOrder(order, requestId) {
       })
       .join(', ');
 
-    const row = new Array(requestIdColumn).fill('');
+    const row = new Array(Math.max(requestIdColumn, compositionColumn, stockStatusColumn)).fill('');
     const orderValues = [
       order.createdAt,
       order.orderId,
@@ -1192,11 +1523,19 @@ function saveOrder(order, requestId) {
     });
 
     row[requestIdColumn - 1] = requestId;
+    row[compositionColumn - 1] = JSON.stringify(order.items.map(function(item) {
+      return { id: item.id, quantity: item.quantity };
+    }));
+    row[stockStatusColumn - 1] = 'Ожидает списания';
 
     sheet.appendRow(row);
 
     const savedRow = sheet.getLastRow();
     sheet.getRange(savedRow, 5).setNumberFormat('#,##0.00 "₽"');
+    SpreadsheetApp.flush();
+
+    commitStockForOrder_(order.orderId, 'request', order.items);
+    sheet.getRange(savedRow, stockStatusColumn).setValue('Списано');
     SpreadsheetApp.flush();
 
     return {
@@ -1263,25 +1602,28 @@ function getOrdersSheet_(spreadsheet) {
  * товар после первой заявки уже скрыли или изменили его статус.
  */
 function getSavedOrderIdByRequestId_(requestId) {
-  const spreadsheet = getSpreadsheet_();
-  const sheet = getOrdersSheet_(spreadsheet);
-  if (!sheet || sheet.getLastRow() < 2) return '';
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
 
-  const headerWidth = Math.max(
-    sheet.getLastColumn(),
-    CONFIG.ORDER_HEADERS.length
-  );
-  const headers = sheet
-    .getRange(1, 1, 1, headerWidth)
-    .getDisplayValues()[0]
-    .map(function(value) {
-      return String(value).trim();
-    });
+  try {
+    const spreadsheet = getSpreadsheet_();
+    const sheet = getOrdersSheet_(spreadsheet);
+    if (!sheet || sheet.getLastRow() < 2) return '';
 
-  const requestIdColumn = headers.indexOf(CONFIG.ORDER_REQUEST_ID_HEADER) + 1;
-  if (requestIdColumn === 0) return '';
+    const headerWidth = Math.max(sheet.getLastColumn(), CONFIG.ORDER_HEADERS.length);
+    const headers = sheet.getRange(1, 1, 1, headerWidth)
+      .getDisplayValues()[0].map(function(value) { return String(value).trim(); });
+    const requestIdColumn = headers.indexOf(CONFIG.ORDER_REQUEST_ID_HEADER) + 1;
+    if (requestIdColumn === 0) return '';
 
-  return findOrderByRequestId_(sheet, requestIdColumn, requestId);
+    const rowNumber = findOrderRowByRequestId_(sheet, requestIdColumn, requestId);
+    if (!rowNumber) return '';
+
+    completeSavedOrderStockMovement_(sheet, rowNumber);
+    return String(sheet.getRange(rowNumber, 2).getDisplayValue() || '').trim();
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 
