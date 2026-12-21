@@ -879,7 +879,7 @@ section {
 
 .footer-bottom {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-lg);
   color: var(--text-muted);
