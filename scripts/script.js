@@ -1655,6 +1655,8 @@ function requestProductStock(productId) {
 
     if (detailsLinks.length > 0) {
       function openDetailsModal() {
+        if (!detailsModal.hidden) return;
+
         previousFocus = document.activeElement;
         previousBodyOverflow = document.body.style.overflow;
         detailsModal.hidden = false;
@@ -1707,6 +1709,15 @@ function requestProductStock(productId) {
           firstElement.focus();
         }
       });
+
+      function handleCookieConsentHash() {
+        if (window.location.hash === '#cookieConsentDetails') {
+          openDetailsModal();
+        }
+      }
+
+      window.addEventListener('hashchange', handleCookieConsentHash);
+      handleCookieConsentHash();
     }
   }
 
