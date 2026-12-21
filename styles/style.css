@@ -899,6 +899,17 @@ section {
   margin: 0;
 }
 
+.footer-bottom__requisites {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-md);
+  row-gap: 2px;
+}
+
+.footer-bottom__requisites span {
+  white-space: nowrap;
+}
+
 .footer-bottom__details {
   align-items: flex-end;
   text-align: right;
