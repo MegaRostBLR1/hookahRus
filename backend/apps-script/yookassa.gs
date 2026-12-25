@@ -649,6 +649,12 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
     row[YK_PAYMENT_COLUMN_.providerStatus] = response.status || 'pending';
     row[YK_PAYMENT_COLUMN_.confirmationUrl] = response.confirmation.confirmation_url;
     sheet.getRange(rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length).setValues([row]);
+
+    var reservationExpiry = response.confirmation.expires_at || response.expires_at;
+    if (reservationExpiry && typeof setStockReservationExpiry_ === 'function') {
+      setStockReservationExpiry_(orderId, reservationExpiry);
+    }
+
     ykSetPaymentMeta_(ykGetPaymentMetaSheet_(config), orderId, {
       paidAt: response.paid ? (response.captured_at || new Date()) : '',
       lastError: ''
@@ -687,6 +693,193 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
     throw ykPublicError_('Платёжный сервис временно недоступен. Попробуйте позже.');
   }
 }
+
+/**
+ * Installs a five-minute reconciliation trigger for expired stock reservations.
+ * Run this setup function once from the Apps Script editor after deployment.
+ */
+function setupStockReservationCleanup() {
+  var handler = 'processExpiredStockReservations';
+  ScriptApp.getProjectTriggers().forEach(function(trigger) {
+    if (trigger.getHandlerFunction() === handler) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
+
+  ScriptApp.newTrigger(handler).timeBased().everyMinutes(5).create();
+  return 'Проверка просроченных резервов будет выполняться каждые 5 минут.';
+}
+
+
+/**
+ * Reconciles active reservations against the authenticated YooKassa payment.
+ * A reservation is released only after YooKassa confirms the payment is canceled.
+ * Successful payments are committed even if their confirmation window elapsed.
+ */
+function processExpiredStockReservations() {
+  var config = ykGetConfig_();
+  var spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
+  var reservationSheet = getStockReservationsSheet_(spreadsheet, false);
+  if (!reservationSheet || reservationSheet.getLastRow() < 2) {
+    return { checked: 0, released: 0, committed: 0 };
+  }
+
+  var values = reservationSheet.getDataRange().getValues();
+  var now = new Date();
+  var orders = {};
+
+  values.slice(1).forEach(function(row) {
+    if (String(row[4] || '') !== 'Активен') return;
+
+    var orderId = String(row[0] || '').trim();
+    if (!orderId) return;
+
+    var expiryValue = row[6];
+    var hasExpiry = expiryValue instanceof Date
+      ? Number.isFinite(expiryValue.getTime())
+      : Boolean(expiryValue);
+    var expiry = hasExpiry ? new Date(expiryValue) : null;
+
+    if (hasExpiry && (!Number.isFinite(expiry.getTime()) || expiry > now)) return;
+    orders[orderId] = true;
+  });
+
+  var orderIds = Object.keys(orders);
+  if (!orderIds.length) return { checked: 0, released: 0, committed: 0 };
+
+  var paymentSheet = ykGetPaymentsSheet_(config);
+  var metaSheet = ykGetPaymentMetaSheet_(config);
+  var paymentRows = paymentSheet.getDataRange().getValues();
+  var released = 0;
+  var committed = 0;
+
+  orderIds.forEach(function(orderId) {
+    try {
+      var rowNumber = 0;
+      for (var i = 1; i < paymentRows.length; i += 1) {
+        if (String(paymentRows[i][YK_PAYMENT_COLUMN_.orderId] || '') === orderId) {
+          rowNumber = i + 1;
+          break;
+        }
+      }
+
+      if (!rowNumber) {
+        console.warn('Expired stock reservation has no payment record:', orderId);
+        return;
+      }
+
+      var localRow = paymentRows[rowNumber - 1];
+      var paymentId = String(localRow[YK_PAYMENT_COLUMN_.paymentId] || '').trim();
+      var requestId = String(localRow[YK_PAYMENT_COLUMN_.requestId] || '').trim();
+
+      if (!paymentId) {
+        console.warn('Expired stock reservation has no YooKassa payment ID yet:', orderId);
+        return;
+      }
+
+      var payment = ykApiRequest_(
+        'get', '/payments/' + encodeURIComponent(paymentId), null, null, config
+      );
+      var expectedAmount = Number(localRow[YK_PAYMENT_COLUMN_.amount]);
+      var actualAmount = payment.amount ? Number(payment.amount.value) : NaN;
+      var amountMatches = Number.isFinite(actualAmount) &&
+        actualAmount.toFixed(2) === expectedAmount.toFixed(2) &&
+        payment.amount.currency === String(localRow[YK_PAYMENT_COLUMN_.currency] || '');
+
+      if (String(payment.id || '') !== paymentId ||
+          !payment.metadata ||
+          String(payment.metadata.order_id || '') !== orderId ||
+          String(payment.metadata.request_id || '') !== requestId ||
+          !amountMatches ||
+          payment.test !== true) {
+        throw new Error('Authenticated YooKassa payment does not match the stored order.');
+      }
+
+      var providerExpiry = payment.confirmation && payment.confirmation.expires_at
+        ? payment.confirmation.expires_at
+        : payment.expires_at;
+      if (providerExpiry && typeof setStockReservationExpiry_ === 'function') {
+        setStockReservationExpiry_(orderId, providerExpiry);
+      }
+
+      if (payment.status === 'succeeded' && payment.paid === true) {
+        var lock = LockService.getScriptLock();
+        lock.waitLock(15000);
+        try {
+          var currentRow = paymentSheet.getRange(
+            rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+          ).getValues()[0];
+          if (String(currentRow[YK_PAYMENT_COLUMN_.paymentId] || '') !== paymentId) {
+            throw new Error('Payment record changed during reservation reconciliation.');
+          }
+          currentRow[YK_PAYMENT_COLUMN_.providerStatus] = 'succeeded';
+          paymentSheet.getRange(
+            rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+          ).setValues([currentRow]);
+          ykSetPaymentMeta_(metaSheet, orderId, {
+            paidAt: payment.captured_at ? new Date(payment.captured_at) : new Date(),
+            lastError: ''
+          });
+          ykSetPaymentStatusFormula_(paymentSheet, rowNumber);
+          SpreadsheetApp.flush();
+        } finally {
+          lock.releaseLock();
+        }
+
+        ykProcessSuccessfulPayment_(
+          config,
+          paymentSheet,
+          rowNumber,
+          payment.captured_at ? new Date(payment.captured_at) : new Date()
+        );
+        committed += 1;
+        return;
+      }
+
+      if (payment.status === 'canceled') {
+        var cancelLock = LockService.getScriptLock();
+        cancelLock.waitLock(15000);
+        try {
+          var currentPaymentRow = paymentSheet.getRange(
+            rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+          ).getValues()[0];
+          if (String(currentPaymentRow[YK_PAYMENT_COLUMN_.paymentId] || '') !== paymentId) {
+            throw new Error('Payment record changed during reservation reconciliation.');
+          }
+          currentPaymentRow[YK_PAYMENT_COLUMN_.providerStatus] = 'canceled';
+          paymentSheet.getRange(
+            rowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+          ).setValues([currentPaymentRow]);
+          updateStockReservationStatus_(orderId, 'Освобождён');
+          ykSetPaymentMeta_(metaSheet, orderId, { paidAt: '', lastError: '' });
+          ykSetPaymentStatusFormula_(paymentSheet, rowNumber);
+          SpreadsheetApp.flush();
+        } finally {
+          cancelLock.releaseLock();
+        }
+        released += 1;
+        return;
+      }
+
+      // Pending or waiting_for_capture payments remain reserved. YooKassa owns
+      // the payment lifecycle; elapsed local time alone is not proof of cancellation.
+      console.info(
+        'Stock reservation remains active until YooKassa reaches a terminal state:',
+        orderId,
+        payment.status
+      );
+    } catch (error) {
+      console.error('Stock reservation reconciliation failed:', orderId, error);
+    }
+  });
+
+  return {
+    checked: orderIds.length,
+    released: released,
+    committed: committed
+  };
+}
+
 
 function ykPaymentResponse_(record, reused) {
   return {
