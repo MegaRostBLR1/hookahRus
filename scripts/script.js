@@ -1428,6 +1428,12 @@ function requestProductStock(productId) {
     }
 
     window.addEventListener('storage', function(event) {
+      if (event.key && event.key.indexOf(PENDING_PAYMENT_CART_PREFIX) === 0 &&
+          event.newValue === null) {
+        clearPendingPayment();
+        return;
+      }
+
       if (event.key !== CONFIG.CART_STORAGE_KEY) return;
       clearPendingPayment();
       syncCartFromStorage();

@@ -1570,7 +1570,8 @@ function saveOrder(order, requestId) {
           ' × ' +
           item.quantity +
           ' = ' +
-          formatRubles_(item.total)
+          formatRubles_(item.total) +
+          ' [' + (item.availabilityStatus || 'Под заказ') + ']'
         );
       })
       .join('\n');
