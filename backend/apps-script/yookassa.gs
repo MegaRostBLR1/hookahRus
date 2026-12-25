@@ -1875,7 +1875,7 @@ function ykReadCatalog_(config) {
 
     var id = String(row[indexes.id] || '').trim();
     var name = String(row[indexes.name] || '').trim();
-    var status = String(row[indexes.status] || '').trim();
+    var rawStatus = String(row[indexes.status] || '').trim();
     var rawPrice = row[indexes.price];
     var price = typeof rawPrice === 'number'
       ? rawPrice
@@ -1885,7 +1885,8 @@ function ykReadCatalog_(config) {
     if (!id && !name) return;
 
     if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(id) || !name ||
-        !Number.isFinite(price) || price <= 0 || !status ||
+        !Number.isFinite(price) || price <= 0 ||
+        ['В наличии', 'Под заказ', 'Нет в наличии'].indexOf(rawStatus) === -1 ||
         !Number.isInteger(stock) || stock < 0) {
       console.warn('YooKassa catalog row skipped:', index + 2);
       return;
@@ -1895,12 +1896,19 @@ function ykReadCatalog_(config) {
       throw ykPublicError_('В каталоге повторяется ID товара. Проверьте таблицу.');
     }
 
+    var available = Math.max(0, stock - (reservedQuantities[id] || 0));
+    var status = rawStatus === 'Нет в наличии'
+      ? 'Нет в наличии'
+      : available > 0
+        ? 'В наличии'
+        : 'Под заказ';
+
     products[id] = {
       name: name,
       price: price,
       status: status,
       stock: stock,
-      available: Math.max(0, stock - (reservedQuantities[id] || 0))
+      available: available
     };
   });
 
@@ -1979,12 +1987,14 @@ function ykCalculateAmount_(cart, catalog, skipStockValidation) {
   cart.forEach(function(item) {
     var product = catalog[item.id];
     if (!product || product.status !== 'В наличии') {
-      throw ykPublicError_('Один из товаров недоступен. Обновите каталог.');
-    }
-    if (!skipStockValidation && item.quantity > product.stock) {
       throw ykPublicError_(
-        'Недостаточно товара «' + product.name + '»: на складе ' +
-        product.stock + ' шт., в заказе — ' + item.quantity + ' шт.'
+        'Оплатить онлайн можно только товары, которые сейчас есть в наличии. Обновите корзину.'
+      );
+    }
+    if (!skipStockValidation && item.quantity > product.available) {
+      throw ykPublicError_(
+        'Недостаточно товара «' + product.name + '»: доступно ' +
+        product.available + ' шт., в заказе — ' + item.quantity + ' шт.'
       );
     }
 

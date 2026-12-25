@@ -510,7 +510,8 @@ function buildOrderNotificationMessage(order) {
       ' × ' +
       item.quantity +
       ' = ' +
-      formatRubles_(item.total)
+      formatRubles_(item.total) +
+      ' [' + (item.availabilityStatus || 'Под заказ') + ']'
     );
   });
 
@@ -695,14 +696,26 @@ function getCatalog() {
     const hasSortOrder = rawSortOrder !== '' && rawSortOrder !== null;
     const sortOrder = hasSortOrder ? Number(rawSortOrder) : i;
 
+    const rawStatus = String(row[indexes['Статус']] || '').trim();
+    if (['В наличии', 'Под заказ', 'Нет в наличии'].indexOf(rawStatus) === -1) {
+      console.warn('Пропущен товар с некорректным статусом: ' + (i + 1));
+      continue;
+    }
+    const available = Math.max(0, Number(row[indexes['Остаток']]) - (reservedQuantities[id] || 0));
+    const status = rawStatus === 'Нет в наличии'
+      ? 'Нет в наличии'
+      : available > 0
+        ? 'В наличии'
+        : 'Под заказ';
+
     const product = {
       'ID': id,
       'Название': String(row[indexes['Название']] || '').trim(),
       'Описание': String(row[indexes['Описание']] || '').trim(),
       'Цена, RUB': parsePrice(row[indexes['Цена, RUB']]),
-      'Статус': String(row[indexes['Статус']] || '').trim(),
+      'Статус': status,
       'Остаток': Number(row[indexes['Остаток']]),
-      'Доступно': Math.max(0, Number(row[indexes['Остаток']]) - (reservedQuantities[id] || 0)),
+      'Доступно': available,
       'Фото товара': String(row[indexes['Фото товара']] || '').trim(),
       'Фото товара (мобильное)': String(row[indexes['Фото товара (мобильное)']] || '').trim(),
       'Фото комплектации': String(row[indexes['Фото комплектации']] || '').trim(),
@@ -1022,9 +1035,10 @@ function buildOrder(payload, catalog) {
 
     const product = catalogMap[id];
 
-    if (!product || !isProductAvailable(product)) {
+    if (!product || product['Статус'] !== 'Под заказ') {
       throw createPublicError_(
-        'Один из товаров больше недоступен. Обновите каталог и попробуйте снова.'
+        'Заявка принимается только на товары со статусом «Под заказ». ' +
+        'Один из товаров уже изменил состояние. Обновите корзину и попробуйте снова.'
       );
     }
 
@@ -1041,7 +1055,8 @@ function buildOrder(payload, catalog) {
       id: id,
       name: product['Название'],
       quantity: quantity,
-      total: itemTotal
+      total: itemTotal,
+      availabilityStatus: 'Под заказ'
     });
   });
 
@@ -1055,7 +1070,7 @@ function buildOrder(payload, catalog) {
   }
 
   return {
-    orderType: 'Заявка',
+    orderType: 'Заявка на товары под заказ',
 
     orderId: generateOrderId(),
 
@@ -1151,12 +1166,24 @@ function getInventorySnapshot_() {
       throw new Error('Некорректный остаток товара «' +
         String(row[indexes.name] || id) + '». Укажите целое число не меньше нуля.');
     }
+    const available = Math.max(0, stock - (reserved[id] || 0));
+    const rawStatus = String(row[indexes.status] || '').trim();
+    if (['В наличии', 'Под заказ', 'Нет в наличии'].indexOf(rawStatus) === -1) {
+      throw new Error('Некорректный статус товара «' +
+        String(row[indexes.name] || id) + '».');
+    }
+    const status = rawStatus === 'Нет в наличии'
+      ? 'Нет в наличии'
+      : available > 0
+        ? 'В наличии'
+        : 'Под заказ';
+
     inventory[id] = {
       id: id,
       name: String(row[indexes.name] || '').trim(),
-      status: String(row[indexes.status] || '').trim(),
+      status: status,
       stock: stock,
-      available: Math.max(0, stock - (reserved[id] || 0)),
+      available: available,
       rowNumber: index + 2,
       stockColumn: indexes.stock + 1
     };
@@ -1238,13 +1265,32 @@ function assertStockAvailable_(items) {
   const inventory = getInventorySnapshot_();
   items.forEach(function(item) {
     const product = inventory[item.id];
-    if (!product || product.status.trim().toLowerCase() !== 'в наличии') {
-      throw createPublicError_('Товар больше недоступен. Обновите каталог.');
+    if (!product || product.status !== 'В наличии') {
+      throw createPublicError_('Товар больше не доступен для онлайн-оплаты. Обновите корзину.');
     }
     if (item.quantity > product.available) {
       throw createPublicError_(
         'Недостаточно товара «' + product.name + '»: доступно ' +
         product.available + ' шт., в заказе — ' + item.quantity + ' шт.'
+      );
+    }
+  });
+  return inventory;
+}
+
+
+function assertBackorderItems_(items) {
+  const inventory = getInventorySnapshot_();
+  items.forEach(function(item) {
+    const product = inventory[item.id];
+    if (!product || product.status === 'Нет в наличии') {
+      throw createPublicError_('Товар «' + (product ? product.name : item.id) +
+        '» больше не доступен для заказа.');
+    }
+    if (product.status !== 'Под заказ' || product.available > 0) {
+      throw createPublicError_(
+        'Товар «' + product.name +
+        '» теперь есть в наличии. Обновите корзину и выберите онлайн-оплату.'
       );
     }
   });
@@ -1514,7 +1560,7 @@ function saveOrder(order, requestId) {
       return { duplicate: true, orderId: existingOrderId };
     }
 
-    assertStockAvailable_(order.items);
+    assertBackorderItems_(order.items);
     enforceOrderRateLimit_(order.phone);
 
     const itemsText = order.items
@@ -1524,7 +1570,8 @@ function saveOrder(order, requestId) {
           ' × ' +
           item.quantity +
           ' = ' +
-          formatRubles_(item.total)
+          formatRubles_(item.total) +
+          ' [' + (item.availabilityStatus || 'Под заказ') + ']'
         );
       })
       .join('\n');
@@ -1554,10 +1601,10 @@ function saveOrder(order, requestId) {
     });
 
     row[requestIdColumn - 1] = requestId;
-    row[compositionColumn - 1] = JSON.stringify(order.items.map(function(item) {
-      return { id: item.id, quantity: item.quantity };
-    }));
-    row[stockStatusColumn - 1] = 'Ожидает списания';
+    // Заявка содержит только товары «Под заказ»: складской состав пустой.
+    // Это не создаёт фиктивное списание или резерв.
+    row[compositionColumn - 1] = '';
+    row[stockStatusColumn - 1] = 'Не требуется: под заказ';
 
     sheet.appendRow(row);
 
@@ -1565,8 +1612,7 @@ function saveOrder(order, requestId) {
     sheet.getRange(savedRow, 5).setNumberFormat('#,##0.00 "₽"');
     SpreadsheetApp.flush();
 
-    commitStockForOrder_(order.orderId, 'request', order.items);
-    sheet.getRange(savedRow, stockStatusColumn).setValue('Списано');
+    // Товары «Под заказ» не участвуют в движении физического склада.
     SpreadsheetApp.flush();
 
     return {
