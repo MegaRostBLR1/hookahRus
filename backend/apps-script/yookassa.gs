@@ -1002,6 +1002,57 @@ function ykCreatePaymentReturn(orderId, requestedItems, reason) {
 
 
 /**
+ * No-argument admin entry point for Apps Script Editor.
+ * Set YK_RETURN_ORDER_ID, YK_RETURN_ITEMS_JSON and YK_RETURN_REASON
+ * in Script Properties, then run this function.
+ */
+function ykCreatePaymentReturnFromScriptProperties() {
+  var properties = PropertiesService.getScriptProperties();
+  var orderId = String(properties.getProperty('YK_RETURN_ORDER_ID') || '').trim();
+  var itemsJson = String(properties.getProperty('YK_RETURN_ITEMS_JSON') || '').trim();
+  var reason = String(properties.getProperty('YK_RETURN_REASON') || '').trim();
+
+  if (!orderId || !itemsJson || !reason) {
+    throw new Error(
+      'Задайте YK_RETURN_ORDER_ID, YK_RETURN_ITEMS_JSON и YK_RETURN_REASON в Script Properties.'
+    );
+  }
+
+  var items;
+  try {
+    items = JSON.parse(itemsJson);
+  } catch (error) {
+    throw new Error('YK_RETURN_ITEMS_JSON содержит некорректный JSON.');
+  }
+
+  var result = ykCreatePaymentReturn(orderId, items, reason);
+  properties.deleteProperty('YK_RETURN_ORDER_ID');
+  properties.deleteProperty('YK_RETURN_ITEMS_JSON');
+  properties.deleteProperty('YK_RETURN_REASON');
+  Logger.log('Возврат: ' + JSON.stringify(result));
+  return result;
+}
+
+
+/**
+ * No-argument retry entry point for Apps Script Editor.
+ * Set YK_RETURN_ID to a value from the "Возвраты онлайн" sheet.
+ */
+function ykRetryPaymentReturnFromScriptProperties() {
+  var properties = PropertiesService.getScriptProperties();
+  var returnId = String(properties.getProperty('YK_RETURN_ID') || '').trim();
+  if (!returnId) {
+    throw new Error('Задайте YK_RETURN_ID в Script Properties.');
+  }
+
+  var result = ykRetryPaymentReturn(returnId);
+  properties.deleteProperty('YK_RETURN_ID');
+  Logger.log('Результат повторной обработки возврата: ' + JSON.stringify(result));
+  return result;
+}
+
+
+/**
  * Retries or refreshes one return by its saved ID. The original idempotence
  * key is reused, so an uncertain network response cannot create a duplicate.
  */
