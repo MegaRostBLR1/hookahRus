@@ -1435,7 +1435,8 @@ function requestProductStock(productId) {
       }
 
       if (event.key !== CONFIG.CART_STORAGE_KEY) return;
-      clearPendingPayment();
+      // A cart update in another tab may affect only backorder items.
+      // Keep the payment link; its item/contact fingerprint is checked on submit.
       syncCartFromStorage();
     });
 
