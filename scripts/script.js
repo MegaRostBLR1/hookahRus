@@ -41,7 +41,7 @@
     TURNSTILE_SITE_KEY: '0x4AAAAAAGakj1sdSyEN3N3C',
     CART_STORAGE_KEY: 'e-hookah-cart',
     MAX_QUANTITY: 99,
-    CATALOG_TIMEOUT_MS: 15000,
+    CATALOG_TIMEOUT_MS: 30000,
     ORDER_TIMEOUT_MS: 20000,
     STOCK_TIMEOUT_MS: 10000
   };
@@ -212,6 +212,10 @@
       if (finished) return;
 
       try {
+        if (catalog && !Array.isArray(catalog) && catalog.success === false) {
+          throw new Error(catalog.error || 'Google Apps Script не смог получить каталог');
+        }
+
         const normalizedProducts = normalizeCatalogProducts(catalog);
 
         if (Object.keys(normalizedProducts).length === 0) {
