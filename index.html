@@ -417,19 +417,19 @@
                     <input id="orderFax" name="fax_number" type="text" tabindex="-1" autocomplete="off">
                 </div>
                 <fieldset class="order-form__methods" id="orderCheckoutMethods">
-                    <legend>Способ оформления</legend>
+                    <legend>Что оформляем сейчас</legend>
                     <label class="order-form__method is-selected" for="checkoutMethodRequest">
                         <input id="checkoutMethodRequest" type="radio" name="checkoutMethod" value="request" checked>
                         <span class="order-form__method-copy">
-                            <span class="order-form__method-title">Оставить заявку</span>
-                            <span class="order-form__method-description">Мы свяжемся с вами для уточнения заказа.</span>
+                            <span class="order-form__method-title">Оставить заявку на товары под заказ</span>
+                            <span class="order-form__method-description" id="checkoutRequestDescription">Только товары со статусом «Под заказ».</span>
                         </span>
                     </label>
                     <label class="order-form__method" for="checkoutMethodPayment">
                         <input id="checkoutMethodPayment" type="radio" name="checkoutMethod" value="payment">
                         <span class="order-form__method-copy">
-                            <span class="order-form__method-title">Оплатить онлайн</span>
-                            <span class="order-form__method-description" id="checkoutPaymentDescription">Тестовая оплата YooKassa: реальные деньги не списываются.</span>
+                            <span class="order-form__method-title">Оплатить товары в наличии</span>
+                            <span class="order-form__method-description" id="checkoutPaymentDescription">Только товары со статусом «В наличии».</span>
                         </span>
                     </label>
                 </fieldset>

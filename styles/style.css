@@ -580,6 +580,10 @@ section {
   color: var(--success)
 }
 
+.backorder {
+  color: #e6b35c;
+}
+
 .none {
   color: var(--danger)
 }
@@ -1830,4 +1834,42 @@ section {
 .cookie-consent-modal__close:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
+}
+
+
+/* Раздельное оформление товаров в наличии и под заказ. */
+.order-cart__availability {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.order-cart__availability.available {
+  color: var(--success);
+}
+
+.order-cart__availability.backorder {
+  color: #e6b35c;
+}
+
+.order-cart__availability.none {
+  color: var(--danger);
+}
+
+.order-modal__summary-heading {
+  margin-bottom: var(--space-xs);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.order-modal__summary-empty {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.order-form__status.is-success {
+  color: var(--success);
 }
