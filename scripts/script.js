@@ -393,13 +393,13 @@ function requestProductStock(productId) {
     if (!catalog) return;
 
     catalog.innerHTML = Object.entries(PRODUCTS).map(([id, product]) => {
-      const canOrder = product.status === 'В наличии' || product.status === 'Под заказ';
+      const canOrder = product.status === 'В наличии';
       const buttonLabel = stockCheckInProgress.has(id)
         ? 'Проверяем...'
-        : product.status === 'Под заказ'
-          ? 'В корзину под заказ'
-          : product.status === 'В наличии'
-            ? 'В корзину'
+        : product.status === 'В наличии'
+          ? 'В корзину'
+          : product.status === 'Под заказ'
+            ? 'Под заказ'
             : 'Нет в наличии';
 
       return `
@@ -888,9 +888,8 @@ function requestProductStock(productId) {
           '<div class="order-cart__empty"><strong>Корзина пуста</strong><span>Добавьте товар из ассортимента, чтобы оформить заказ.</span></div>';
       } else {
         orderCartItems.innerHTML = cartNotice + items.map((item) => {
-          const canIncrease = item.status === 'Под заказ' ||
-            (item.status === 'В наличии' && item.stock !== null &&
-             item.quantity < Math.min(CONFIG.MAX_QUANTITY, item.stock));
+          const canIncrease = item.status === 'В наличии' && item.stock !== null &&
+            item.quantity < Math.min(CONFIG.MAX_QUANTITY, item.stock);
 
           return `
             <div class="order-cart__item">
@@ -934,10 +933,8 @@ function requestProductStock(productId) {
 
     async function addProduct(productId) {
       const product = PRODUCTS[productId];
-      if (!product ||
-          !['В наличии', 'Под заказ'].includes(product.status) ||
-          product.stock === null ||
-          stockCheckInProgress.has(productId)) return;
+      if (!product || product.status !== 'В наличии' ||
+          product.stock === null || stockCheckInProgress.has(productId)) return;
 
       stockCheckInProgress.add(productId);
       cartErrorMessage = '';
@@ -948,9 +945,8 @@ function requestProductStock(productId) {
         await refreshProductStock(productId);
         const refreshedProduct = PRODUCTS[productId];
 
-        if (!refreshedProduct ||
-            !['В наличии', 'Под заказ'].includes(refreshedProduct.status)) {
-          throw new Error('Этот товар сейчас недоступен для заказа.');
+        if (!refreshedProduct || refreshedProduct.status !== 'В наличии') {
+          throw new Error('Товар закончился. Сейчас он доступен только под заказ.');
         }
 
         const currentQuantity = cart.get(productId) || 0;
@@ -958,14 +954,10 @@ function requestProductStock(productId) {
           throw new Error('Достигнуто максимальное количество товара в корзине.');
         }
 
-        if (refreshedProduct.status === 'В наличии') {
-          if (currentQuantity >= refreshedProduct.stock) {
-            throw new Error('Свободный остаток этого товара уже добавлен в корзину.');
-          }
-          cart.set(productId, Math.min(currentQuantity + 1, refreshedProduct.stock));
-        } else {
-          cart.set(productId, currentQuantity + 1);
+        if (currentQuantity >= refreshedProduct.stock) {
+          throw new Error('Свободный остаток этого товара уже добавлен в корзину.');
         }
+        cart.set(productId, Math.min(currentQuantity + 1, refreshedProduct.stock));
 
         cartErrorMessage = '';
         saveCart();
@@ -1022,21 +1014,17 @@ function requestProductStock(productId) {
           throw new Error('Товар больше недоступен для заказа.');
         }
 
-        if (product.status === 'Под заказ') {
-          if (currentQuantity >= CONFIG.MAX_QUANTITY) {
-            throw new Error('Достигнуто максимальное количество товара в корзине.');
-          }
-          cart.set(productId, currentQuantity + 1);
-        } else {
-          if (currentQuantity > product.stock) {
-            cart.set(productId, product.stock);
-            throw new Error('Количество скорректировано по актуальному остатку.');
-          }
-          if (currentQuantity >= product.stock || currentQuantity >= CONFIG.MAX_QUANTITY) {
-            throw new Error('Больше свободных единиц этого товара нет.');
-          }
-          cart.set(productId, currentQuantity + 1);
+        if (product.status !== 'В наличии') {
+          throw new Error('Товар закончился. Увеличить количество можно только для товара в наличии.');
         }
+        if (currentQuantity > product.stock) {
+          cart.set(productId, product.stock);
+          throw new Error('Количество скорректировано по актуальному остатку.');
+        }
+        if (currentQuantity >= product.stock || currentQuantity >= CONFIG.MAX_QUANTITY) {
+          throw new Error('Больше свободных единиц этого товара нет.');
+        }
+        cart.set(productId, currentQuantity + 1);
 
         cartErrorMessage = '';
         saveCart();
