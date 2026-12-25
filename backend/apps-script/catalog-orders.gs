@@ -1277,6 +1277,29 @@ function reserveStockForPayment_(orderId, requestId, items) {
 }
 
 
+function setStockReservationExpiry_(orderId, expiresAt) {
+  const expiry = expiresAt instanceof Date ? expiresAt : new Date(expiresAt);
+  if (!orderId || !Number.isFinite(expiry.getTime())) return false;
+
+  const sheet = getStockReservationsSheet_(getSpreadsheet_(), false);
+  if (!sheet || sheet.getLastRow() < 2) return false;
+
+  const values = sheet.getDataRange().getValues();
+  let updated = false;
+
+  for (let i = 1; i < values.length; i += 1) {
+    if (String(values[i][0] || '') !== orderId ||
+        String(values[i][4] || '') !== 'Активен') continue;
+
+    sheet.getRange(i + 1, 7).setValue(expiry);
+    updated = true;
+  }
+
+  if (updated) SpreadsheetApp.flush();
+  return updated;
+}
+
+
 function updateStockReservationStatus_(orderId, status) {
   const lock = LockService.getScriptLock();
   const acquiredLock = !lock.hasLock();
