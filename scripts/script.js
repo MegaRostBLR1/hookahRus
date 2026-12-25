@@ -1948,68 +1948,68 @@ function requestProductStock(productId) {
     }
 
     function openDetailsModal() {
-        if (!detailsModal.hidden) return;
+      if (!detailsModal.hidden) return;
 
-        previousFocus = document.activeElement;
-        previousBodyOverflow = document.body.style.overflow;
-        detailsModal.hidden = false;
-        detailsModal.setAttribute('aria-hidden', 'false');
-        document.body.style.overflow = 'hidden';
+      previousFocus = document.activeElement;
+      previousBodyOverflow = document.body.style.overflow;
+      detailsModal.hidden = false;
+      detailsModal.setAttribute('aria-hidden', 'false');
+      document.body.style.overflow = 'hidden';
 
-        loadConsentDocument();
+      loadConsentDocument();
 
-        const firstFocusableElement = detailsModal.querySelector(
-          'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-        );
-        (firstFocusableElement || modalDialog).focus();
+      const firstFocusableElement = detailsModal.querySelector(
+        'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+      );
+      (firstFocusableElement || modalDialog).focus();
+    }
+
+    function closeDetailsModal() {
+      detailsModal.hidden = true;
+      detailsModal.setAttribute('aria-hidden', 'true');
+      document.body.style.overflow = previousBodyOverflow;
+
+      if (previousFocus && typeof previousFocus.focus === 'function') {
+        previousFocus.focus();
       }
+    }
 
-      function closeDetailsModal() {
-        detailsModal.hidden = true;
-        detailsModal.setAttribute('aria-hidden', 'true');
-        document.body.style.overflow = previousBodyOverflow;
+    detailsLinks.forEach(function(link) {
+      link.addEventListener('click', function(event) {
+        event.preventDefault();
+        openDetailsModal();
+      });
+    });
 
-        if (previousFocus && typeof previousFocus.focus === 'function') {
-          previousFocus.focus();
-        }
+    modalCloseButtons.forEach(function(button) {
+      button.addEventListener('click', closeDetailsModal);
+    });
+
+    detailsModal.addEventListener('keydown', function(event) {
+      if (event.key !== 'Tab') return;
+
+      const focusableElements = detailsModal.querySelectorAll(
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+
+      if (!firstElement || !lastElement) return;
+
+      if (event.shiftKey && document.activeElement === firstElement) {
+        event.preventDefault();
+        lastElement.focus();
+      } else if (!event.shiftKey && document.activeElement === lastElement) {
+        event.preventDefault();
+        firstElement.focus();
       }
+    });
 
-      detailsLinks.forEach(function(link) {
-        link.addEventListener('click', function(event) {
-          event.preventDefault();
-          openDetailsModal();
-        });
-      });
-
-      modalCloseButtons.forEach(function(button) {
-        button.addEventListener('click', closeDetailsModal);
-      });
-
-      detailsModal.addEventListener('keydown', function(event) {
-        if (event.key !== 'Tab') return;
-
-        const focusableElements = detailsModal.querySelectorAll(
-          'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        );
-        const firstElement = focusableElements[0];
-        const lastElement = focusableElements[focusableElements.length - 1];
-
-        if (!firstElement || !lastElement) return;
-
-        if (event.shiftKey && document.activeElement === firstElement) {
-          event.preventDefault();
-          lastElement.focus();
-        } else if (!event.shiftKey && document.activeElement === lastElement) {
-          event.preventDefault();
-          firstElement.focus();
-        }
-      });
-
-      function handleCookieConsentHash() {
-        if (window.location.hash === '#cookieConsentDetails') {
-          openDetailsModal();
-        }
+    function handleCookieConsentHash() {
+      if (window.location.hash === '#cookieConsentDetails') {
+        openDetailsModal();
       }
+    }
 
     window.addEventListener('hashchange', handleCookieConsentHash);
     handleCookieConsentHash();
