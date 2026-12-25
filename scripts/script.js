@@ -2020,19 +2020,108 @@ function requestProductStock(productId) {
     const policyLink = document.getElementById('orderPersonalDataPolicyLink');
     const policyModal = document.getElementById('personalDataPolicy');
     const policyDialog = policyModal ? policyModal.querySelector('.cookie-consent-modal__dialog') : null;
+    const policyContent = document.getElementById('personalDataPolicyContent');
     const closeButtons = policyModal ? policyModal.querySelectorAll('button.cookie-consent-modal__close[data-personal-data-policy-close]') : [];
-    const policyFrame = policyModal ? policyModal.querySelector('.personal-data-policy-modal__document') : null;
     let previousFocus = null;
     let previousBodyOverflow = '';
+    let policyDocumentLoaded = false;
+    let policyDocumentLoading = false;
 
-    if (!policyLink || !policyModal || !policyDialog) return;
+    if (!policyLink || !policyModal || !policyDialog || !policyContent) return;
+
+    function showPolicyLoadError() {
+      policyContent.replaceChildren();
+
+      const message = document.createElement('p');
+      message.setAttribute('role', 'status');
+      message.textContent = 'Не удалось загрузить политику обработки персональных данных. Проверьте подключение и попробуйте ещё раз.';
+
+      const retryButton = document.createElement('button');
+      retryButton.className = 'btn btn-primary';
+      retryButton.type = 'button';
+      retryButton.textContent = 'Повторить загрузку';
+      retryButton.addEventListener('click', loadPolicyDocument);
+
+      policyContent.append(message, retryButton);
+    }
+
+    function loadPolicyDocument() {
+      if (policyDocumentLoaded || policyDocumentLoading) return;
+
+      if (!CONFIG.CATALOG_ENDPOINT) {
+        showPolicyLoadError();
+        return;
+      }
+
+      policyDocumentLoading = true;
+      policyContent.textContent = 'Загружаем политику обработки персональных данных...';
+
+      const callbackName = 'eHookahPolicy_' + createOrderRequestId();
+      const requestScript = document.createElement('script');
+      const url = new URL(CONFIG.CATALOG_ENDPOINT);
+      let finished = false;
+      let timeoutId = null;
+
+      function cleanup() {
+        if (finished) return;
+        finished = true;
+
+        if (timeoutId) window.clearTimeout(timeoutId);
+        delete window[callbackName];
+        requestScript.remove();
+        policyDocumentLoading = false;
+      }
+
+      function fail(error) {
+        cleanup();
+        if (error) console.error('Не удалось загрузить политику обработки персональных данных из Google Apps Script:', error);
+        showPolicyLoadError();
+      }
+
+      window[callbackName] = function(result) {
+        if (finished) return;
+
+        if (!result || result.success !== true ||
+            typeof result.html !== 'string' ||
+            !result.html.trim() ||
+            result.html.length > 50000 ||
+            !result.html.includes('id="personalDataPolicyModalTitle"')) {
+          fail(new Error('Google Apps Script вернул некорректный текст политики обработки персональных данных.'));
+          return;
+        }
+
+        // HTML документа формируется в исходном коде нашего Apps Script и не содержит пользовательского ввода.
+        policyContent.innerHTML = result.html;
+        policyDocumentLoaded = true;
+        cleanup();
+      };
+
+      url.searchParams.set('action', 'personal_data_policy');
+      url.searchParams.set('callback', callbackName);
+
+      requestScript.onerror = function() {
+        fail(new Error('Не удалось выполнить JSONP-запрос политики обработки персональных данных.'));
+      };
+
+      timeoutId = window.setTimeout(function() {
+        fail(new Error('Превышено время ожидания политики обработки персональных данных.'));
+      }, CONFIG.CONSENT_TIMEOUT_MS);
+
+      requestScript.src = url.toString();
+      document.head.appendChild(requestScript);
+    }
 
     function openPolicyModal() {
+      if (!policyModal.hidden) return;
+
       previousFocus = document.activeElement;
       previousBodyOverflow = document.body.style.overflow;
       policyModal.hidden = false;
       policyModal.setAttribute('aria-hidden', 'false');
       document.body.style.overflow = 'hidden';
+
+      loadPolicyDocument();
+
       const closeButton = policyModal.querySelector('button:not([disabled])');
       (closeButton || policyDialog).focus();
     }
@@ -2053,23 +2142,10 @@ function requestProductStock(productId) {
       button.addEventListener('click', closePolicyModal);
     });
 
-    if (policyFrame) {
-      policyFrame.addEventListener('load', function() {
-        const frameDocument = policyFrame.contentDocument;
-        if (!frameDocument) return;
-        frameDocument.addEventListener('keydown', function(event) {
-          if (event.key !== 'Tab') return;
-          event.preventDefault();
-          const closeButton = policyModal.querySelector('button:not([disabled])');
-          if (closeButton) closeButton.focus();
-        });
-      });
-    }
-
     policyModal.addEventListener('keydown', function(event) {
       if (event.key !== 'Tab') return;
       const focusableElements = policyModal.querySelectorAll(
-        'a[href], button:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])'
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
       );
       const firstElement = focusableElements[0];
       const lastElement = focusableElements[focusableElements.length - 1];
