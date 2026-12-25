@@ -695,23 +695,6 @@ function ykSendPayment_(config, sheet, rowNumber, orderId,
 }
 
 /**
- * Installs a five-minute reconciliation trigger for expired stock reservations.
- * Run this setup function once from the Apps Script editor after deployment.
- */
-function setupStockReservationCleanup() {
-  var handler = 'processExpiredStockReservations';
-  ScriptApp.getProjectTriggers().forEach(function(trigger) {
-    if (trigger.getHandlerFunction() === handler) {
-      ScriptApp.deleteTrigger(trigger);
-    }
-  });
-
-  ScriptApp.newTrigger(handler).timeBased().everyMinutes(5).create();
-  return 'Проверка просроченных резервов будет выполняться каждые 5 минут.';
-}
-
-
-/**
  * Reconciles active reservations against the authenticated YooKassa payment.
  * A reservation is released only after YooKassa confirms the payment is canceled.
  * Successful payments are committed even if their confirmation window elapsed.
@@ -740,7 +723,7 @@ function processExpiredStockReservations() {
       : Boolean(expiryValue);
     var expiry = hasExpiry ? new Date(expiryValue) : null;
 
-    if (hasExpiry && (!Number.isFinite(expiry.getTime()) || expiry > now)) return;
+    if (hasExpiry && Number.isFinite(expiry.getTime()) && expiry > now) return;
     orders[orderId] = true;
   });
 
@@ -949,6 +932,14 @@ function ykReconcilePendingPayments_() {
         lastError: safeSheetText_(String(error.message || error).slice(0, 500))
       });
     }
+  }
+
+  // The regular queue is capped to avoid long trigger executions. Reconcile
+  // expired/legacy active reservations separately so older orders cannot starve.
+  try {
+    processExpiredStockReservations();
+  } catch (error) {
+    console.error('Expired stock reservation reconciliation failed:', error);
   }
 }
 
