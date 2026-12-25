@@ -1839,28 +1839,31 @@ function requestProductStock(productId) {
     let consentDocumentLoaded = false;
     let consentDocumentLoading = false;
 
-    if (!banner || !acceptButton || !detailsModal || !consentContent || !modalDialog) return;
+    if (!detailsModal || !consentContent || !modalDialog) return;
 
-    let consentAccepted = false;
+    if (banner && acceptButton) {
+      let consentAccepted = false;
 
-    try {
+      try {
       consentAccepted = window.localStorage.getItem('e-hookah-cookie-consent') === 'accepted';
     } catch (error) {
       // Если хранилище недоступно, баннер остаётся доступен для текущего сеанса.
     }
 
-    if (consentAccepted) {
-      banner.hidden = true;
-    } else {
-      acceptButton.addEventListener('click', function() {
-        try {
-          window.localStorage.setItem('e-hookah-cookie-consent', 'accepted');
-        } catch (error) {
-          // При недоступном хранилище согласие действует только до перезагрузки страницы.
-        }
-
+      if (consentAccepted) {
         banner.hidden = true;
-      });
+      } else {
+        acceptButton.addEventListener('click', function() {
+          try {
+            window.localStorage.setItem('e-hookah-cookie-consent', 'accepted');
+          } catch (error) {
+            // При недоступном хранилище согласие действует только до перезагрузки страницы.
+          }
+
+          banner.hidden = true;
+        });
+      }
+    }
     }
 
     function showConsentLoadError() {
@@ -1945,8 +1948,7 @@ function requestProductStock(productId) {
       document.head.appendChild(script);
     }
 
-    if (detailsLinks.length > 0) {
-      function openDetailsModal() {
+    function openDetailsModal() {
         if (!detailsModal.hidden) return;
 
         previousFocus = document.activeElement;
@@ -2010,9 +2012,8 @@ function requestProductStock(productId) {
         }
       }
 
-      window.addEventListener('hashchange', handleCookieConsentHash);
-      handleCookieConsentHash();
-    }
+    window.addEventListener('hashchange', handleCookieConsentHash);
+    handleCookieConsentHash();
   }
 
 
