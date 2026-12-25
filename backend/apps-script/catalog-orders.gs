@@ -1808,6 +1808,95 @@ function createJsonResponse(data) {
 }
 
 
+
+/**
+ * Подготавливает колонку складских остатков на листе "Каталог".
+ *
+ * - Создаёт колонку "Остаток", если её ещё нет.
+ * - Для существующих товаров заполняет только пустые ячейки нулём.
+ * - Не перезаписывает уже указанные остатки.
+ *
+ * ВАЖНО: после запуска замените нули фактическими остатками.
+ * Ноль означает, что товара физически нет в наличии.
+ */
+function setupCatalogStockColumn() {
+  const spreadsheet = getSpreadsheet_();
+  const sheet = spreadsheet.getSheetByName(CONFIG.CATALOG_SHEET_NAME);
+
+  if (!sheet) {
+    throw new Error(
+      'Лист "' + CONFIG.CATALOG_SHEET_NAME + '" не найден.'
+    );
+  }
+
+  const lastColumn = sheet.getLastColumn();
+  const lastRow = sheet.getLastRow();
+
+  if (lastColumn < 1 || lastRow < 1) {
+    throw new Error('Лист каталога пуст или не содержит строки заголовков.');
+  }
+
+  const headers = sheet
+    .getRange(1, 1, 1, lastColumn)
+    .getDisplayValues()[0]
+    .map(function(header) {
+      return String(header || '').trim();
+    });
+
+  const idColumn = headers.indexOf('ID') + 1;
+
+  if (!idColumn) {
+    throw new Error('В листе каталога отсутствует обязательная колонка "ID".');
+  }
+
+  let stockColumn = headers.indexOf('Остаток') + 1;
+  let columnCreated = false;
+
+  if (!stockColumn) {
+    stockColumn = lastColumn + 1;
+    sheet.getRange(1, stockColumn).setValue('Остаток');
+    columnCreated = true;
+  }
+
+  let initializedCount = 0;
+
+  if (lastRow > 1) {
+    const rowCount = lastRow - 1;
+    const ids = sheet.getRange(2, idColumn, rowCount, 1).getDisplayValues();
+    const stockRange = sheet.getRange(2, stockColumn, rowCount, 1);
+    const stockValues = stockRange.getValues();
+
+    for (let i = 0; i < rowCount; i += 1) {
+      const productId = String(ids[i][0] || '').trim();
+      const stockValue = stockValues[i][0];
+
+      if (!productId) continue;
+
+      if (stockValue === '' || stockValue === null) {
+        stockValues[i][0] = 0;
+        initializedCount += 1;
+      }
+    }
+
+    if (initializedCount > 0) {
+      stockRange.setValues(stockValues);
+    }
+  }
+
+  SpreadsheetApp.flush();
+
+  const result = {
+    sheet: CONFIG.CATALOG_SHEET_NAME,
+    stockColumn: 'Остаток',
+    columnCreated: columnCreated,
+    initializedProducts: initializedCount,
+    message: 'Колонка складских остатков подготовлена. Заполните фактическое количество товаров.'
+  };
+
+  console.log(JSON.stringify(result));
+  return result;
+}
+
 function testCatalogConnection() {
   const spreadsheet = getSpreadsheet_();
   const products = getCatalog();
