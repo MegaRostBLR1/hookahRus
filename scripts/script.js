@@ -170,6 +170,10 @@
       const description = String(item['Описание'] || '').trim();
       const price = Number(item['Цена, RUB']);
       const sourceStatus = String(item['Статус'] || '').trim();
+      const rawStock = item['Доступно'];
+      const stock = rawStock === undefined || rawStock === null || String(rawStock).trim() === ''
+        ? null
+        : Number(rawStock);
       const status = stock === null
         ? sourceStatus
         : sourceStatus === 'Нет в наличии'
@@ -177,10 +181,6 @@
           : stock > 0
             ? 'В наличии'
             : 'Под заказ';
-      const rawStock = item['Доступно'];
-      const stock = rawStock === undefined || rawStock === null || String(rawStock).trim() === ''
-        ? null
-        : Number(rawStock);
       const desktopImage = String(item['Фото товара'] || '').trim();
       const mobileImage = String(item['Фото товара (мобильное)'] || '').trim() || desktopImage;
       const accessoriesDesktop = String(item['Фото комплектации'] || '').trim();
