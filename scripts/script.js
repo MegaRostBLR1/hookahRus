@@ -1845,10 +1845,10 @@ function requestProductStock(productId) {
       let consentAccepted = false;
 
       try {
-      consentAccepted = window.localStorage.getItem('e-hookah-cookie-consent') === 'accepted';
-    } catch (error) {
-      // Если хранилище недоступно, баннер остаётся доступен для текущего сеанса.
-    }
+        consentAccepted = window.localStorage.getItem('e-hookah-cookie-consent') === 'accepted';
+      } catch (error) {
+        // Если хранилище недоступно, баннер остаётся доступен для текущего сеанса.
+      }
 
       if (consentAccepted) {
         banner.hidden = true;
@@ -1863,7 +1863,6 @@ function requestProductStock(productId) {
           banner.hidden = true;
         });
       }
-    }
     }
 
     function showConsentLoadError() {
