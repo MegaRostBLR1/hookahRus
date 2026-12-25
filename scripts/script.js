@@ -43,7 +43,7 @@
     MAX_QUANTITY: 99,
     CATALOG_TIMEOUT_MS: 30000,
     ORDER_TIMEOUT_MS: 20000,
-    STOCK_TIMEOUT_MS: 10000
+    STOCK_TIMEOUT_MS: 30000
   };
 
   const ORDER_ENDPOINT = CONFIG.CATALOG_ENDPOINT;
@@ -97,7 +97,10 @@
       const description = String(item['Описание'] || '').trim();
       const price = Number(item['Цена, RUB']);
       const status = String(item['Статус'] || '').trim();
-      const stock = Number(item['Доступно']);
+      const rawStock = item['Доступно'];
+      const stock = rawStock === undefined || rawStock === null || String(rawStock).trim() === ''
+        ? null
+        : Number(rawStock);
       const desktopImage = String(item['Фото товара'] || '').trim();
       const mobileImage = String(item['Фото товара (мобильное)'] || '').trim() || desktopImage;
       const accessoriesDesktop = String(item['Фото комплектации'] || '').trim();
@@ -118,8 +121,7 @@
         !description ||
         !Number.isFinite(price) ||
         price < 0 ||
-        !Number.isInteger(stock) ||
-        stock < 0 ||
+        (stock !== null && (!Number.isInteger(stock) || stock < 0)) ||
         !status ||
         !desktopImage ||
         !accessoriesDesktop
@@ -320,14 +322,14 @@ function requestProductStock(productId) {
         </div>
         <div class="product-part info-main">
           <div class="info-content">
-            <span class="product-status ${escapeHtml(product.statusClass)}">${escapeHtml(product.availabilityStatus === 'В наличии' ? 'В наличии: ' + product.stock + ' шт.' : product.availabilityStatus)}</span>
+            <span class="product-status ${escapeHtml(product.statusClass)}">${escapeHtml(product.stock === null ? 'Наличие уточняется' : product.availabilityStatus === 'В наличии' ? 'В наличии: ' + product.stock + ' шт.' : product.availabilityStatus)}</span>
             <h3>${escapeHtml(product.name)}</h3>
             <p>${escapeHtml(product.description)}</p>
             <div class="product-price-wrapper">
               <span class="price-label">Цена за комплект:</span>
               <span class="product-price">${formatPrice(product.price)}</span>
             </div>
-            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' || stockCheckInProgress.has(id) ? ' disabled' : ''}>${stockCheckInProgress.has(id) ? 'Проверяем...' : product.status !== 'В наличии' ? 'Недоступно' : product.stock > 0 ? 'В корзину' : 'Проверить наличие'}</button>
+            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' || stockCheckInProgress.has(id) ? ' disabled' : ''}>${stockCheckInProgress.has(id) ? 'Проверяем...' : product.status !== 'В наличии' ? 'Недоступно' : product.stock !== null && product.stock > 0 ? 'В корзину' : 'Проверить наличие'}</button>
           </div>
         </div>
         <div class="product-part photo-kit">
