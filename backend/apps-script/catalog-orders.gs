@@ -714,7 +714,6 @@ function getCatalog() {
       'Описание': String(row[indexes['Описание']] || '').trim(),
       'Цена, RUB': parsePrice(row[indexes['Цена, RUB']]),
       'Статус': status,
-      'Остаток': Number(row[indexes['Остаток']]),
       'Доступно': available,
       'Фото товара': String(row[indexes['Фото товара']] || '').trim(),
       'Фото товара (мобильное)': String(row[indexes['Фото товара (мобильное)']] || '').trim(),
