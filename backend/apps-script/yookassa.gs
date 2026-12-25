@@ -34,6 +34,20 @@ var YK_PAYMENT_META_COLUMN_ = {
   stockManaged:6
 };
 
+
+var YK_RETURN_SHEET_NAME_ = 'Возвраты онлайн';
+var YK_RETURN_HEADERS_ = [
+  'ID возврата', 'ID заказа', 'ID платежа', 'ID возврата YooKassa',
+  'Сумма возврата', 'Валюта', 'Состав возврата', 'Причина',
+  'Статус возврата', 'Физический возврат', 'Статус склада',
+  'Ключ идемпотентности', 'Дата создания', 'Дата обновления', 'Последняя ошибка'
+];
+var YK_RETURN_COLUMN_ = {
+  returnId: 0, orderId: 1, paymentId: 2, refundId: 3, amount: 4, currency: 5,
+  composition: 6, reason: 7, refundStatus: 8, physicalReturn: 9, stockStatus: 10,
+  idempotenceKey: 11, createdAt: 12, updatedAt: 13, lastError: 14
+};
+
 var YK_PAYMENT_PREVIOUS_HEADERS_ = [
   "ID заказа", "Дата создания", "ID запроса клиента", "Ключ защиты от повторов",
   "ID платежа", "Сумма", "Валюта", "Статус платежа", "Ссылка на оплату",
@@ -839,8 +853,799 @@ function ykReconcilePendingPayments_() {
   } catch (error) {
     console.error('Expired stock reservation reconciliation failed:', error);
   }
+
+  try {
+    ykReconcilePendingRefunds_(config);
+  } catch (error) {
+    console.error('YooKassa refund reconciliation failed:', error);
+  }
 }
 
+
+
+/**
+ * Registers a return after the seller has physically received and inspected
+ * the goods. The refund is sent to YooKassa; stock is restored only after the
+ * provider confirms refund status "succeeded".
+ *
+ * Run from the Apps Script editor, never from the public Web App API:
+ * ykCreatePaymentReturn('ORDER_ID', [{ id: 'air-one', quantity: 1 }], 'Причина возврата');
+ */
+function ykCreatePaymentReturn(orderId, requestedItems, reason) {
+  var config = ykGetConfig_();
+  var validOrderId = String(orderId || '').trim();
+  var returnReason = String(reason || '').trim();
+
+  if (!validOrderId || validOrderId.length > 100) {
+    throw new Error('Укажите корректный ID онлайн-заказа.');
+  }
+  if (!returnReason || returnReason.length > 500) {
+    throw new Error('Укажите причину возврата длиной не более 500 символов.');
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    var paymentSheet = ykGetPaymentsSheet_(config);
+    var paymentRowNumber = ykFindPaymentRowByOrderId_(paymentSheet, validOrderId);
+    if (!paymentRowNumber) throw new Error('Онлайн-заказ не найден.');
+
+    var paymentRow = paymentSheet.getRange(
+      paymentRowNumber, 1, 1, YK_PAYMENT_HEADERS_.length
+    ).getValues()[0];
+    var paymentId = String(paymentRow[YK_PAYMENT_COLUMN_.paymentId] || '').trim();
+    var paymentStatus = String(paymentRow[YK_PAYMENT_COLUMN_.providerStatus] || '');
+    var paymentAmount = Number(paymentRow[YK_PAYMENT_COLUMN_.amount]);
+    var currency = String(paymentRow[YK_PAYMENT_COLUMN_.currency] || '');
+    var requestId = String(paymentRow[YK_PAYMENT_COLUMN_.requestId] || '');
+
+    if (!paymentId || paymentStatus !== 'succeeded' || !Number.isFinite(paymentAmount) ||
+        paymentAmount <= 0 || !requestId) {
+      throw new Error('Возврат возможен только для подтверждённого успешного платежа.');
+    }
+
+    var paymentMeta = ykGetPaymentMeta_(
+      ykGetPaymentMetaSheet_(config), validOrderId
+    );
+    if (!paymentMeta.stockManaged) {
+      throw new Error(
+        'Для этого платежа складской учёт не включён. Автоматический возврат остатков невозможен.'
+      );
+    }
+
+    var providerPayment = ykApiRequest_(
+      'get', '/payments/' + encodeURIComponent(paymentId), null, null, config
+    );
+    var amountMatches = providerPayment.amount &&
+      Number(providerPayment.amount.value).toFixed(2) === paymentAmount.toFixed(2) &&
+      providerPayment.amount.currency === currency;
+
+    if (String(providerPayment.id || '') !== paymentId ||
+        providerPayment.status !== 'succeeded' ||
+        providerPayment.paid !== true ||
+        providerPayment.test !== true ||
+        !providerPayment.metadata ||
+        String(providerPayment.metadata.order_id || '') !== validOrderId ||
+        String(providerPayment.metadata.request_id || '') !== requestId ||
+        !amountMatches) {
+      throw new Error('Платёж не прошёл повторную проверку в API YooKassa. Возврат не создан.');
+    }
+
+    var originalItems = ykGetPaymentOrderItems_(paymentRow);
+    var returnSheet = ykGetReturnsSheet_(config, true);
+    var providerRefunds = ykGetProviderRefunds_(config, paymentId);
+
+    // Reconcile refunds already known to this register. An unregistered refund
+    // created manually in the YooKassa dashboard blocks automatic processing.
+    var providerRefundSummary = ykReconcileKnownProviderRefunds_(
+      returnSheet, validOrderId, paymentId, providerRefunds
+    );
+
+    var alreadyReturned = ykCollectReturnedQuantities_(returnSheet, validOrderId);
+    var returnItems = ykValidateReturnItems_(
+      requestedItems, originalItems, alreadyReturned
+    );
+    var refundAmount = ykCalculateReturnAmount_(returnItems);
+    var unsubmittedAmount = ykGetUnsubmittedReturnAmount_(returnSheet, validOrderId);
+    var availableRefundAmount = Math.round(
+      (paymentAmount - providerRefundSummary.reservedAmount - unsubmittedAmount) * 100
+    ) / 100;
+
+    if (refundAmount <= 0 || refundAmount > availableRefundAmount + 0.001) {
+      throw new Error(
+        'Сумма возврата превышает оставшуюся сумму платежа. Доступно: ' +
+        availableRefundAmount.toFixed(2) + ' ' + currency + '.'
+      );
+    }
+
+    var remainingAfterReturn = Math.round(
+      (availableRefundAmount - refundAmount) * 100
+    ) / 100;
+    if ((refundAmount < 1 && remainingAfterReturn > 0) ||
+        (remainingAfterReturn > 0 && remainingAfterReturn < 1)) {
+      throw new Error(
+        'ЮKassa требует, чтобы частичный возврат был не меньше 1 RUB, ' +
+        'а после него оставалось не меньше 1 RUB либо 0 RUB.'
+      );
+    }
+
+    var returnId = Utilities.getUuid();
+    var idempotenceKey = Utilities.getUuid();
+    var now = new Date();
+    var newRow = [
+      returnId,
+      validOrderId,
+      paymentId,
+      '',
+      refundAmount.toFixed(2),
+      currency,
+      safeSheetText_(ykBuildOrderComposition_(returnItems)),
+      safeSheetText_(returnReason),
+      'creating',
+      'Принят и проверен',
+      'Ожидает подтверждения YooKassa',
+      idempotenceKey,
+      now,
+      now,
+      ''
+    ];
+
+    returnSheet.appendRow(newRow);
+    SpreadsheetApp.flush();
+
+    return ykSubmitPaymentReturn_(config, returnSheet, returnSheet.getLastRow());
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+
+/**
+ * No-argument admin entry point for Apps Script Editor.
+ * Set YK_RETURN_ORDER_ID, YK_RETURN_ITEMS_JSON and YK_RETURN_REASON
+ * in Script Properties, then run this function.
+ */
+function ykCreatePaymentReturnFromScriptProperties() {
+  var properties = PropertiesService.getScriptProperties();
+  var orderId = String(properties.getProperty('YK_RETURN_ORDER_ID') || '').trim();
+  var itemsJson = String(properties.getProperty('YK_RETURN_ITEMS_JSON') || '').trim();
+  var reason = String(properties.getProperty('YK_RETURN_REASON') || '').trim();
+
+  if (!orderId || !itemsJson || !reason) {
+    throw new Error(
+      'Задайте YK_RETURN_ORDER_ID, YK_RETURN_ITEMS_JSON и YK_RETURN_REASON в Script Properties.'
+    );
+  }
+
+  var items;
+  try {
+    items = JSON.parse(itemsJson);
+  } catch (error) {
+    throw new Error('YK_RETURN_ITEMS_JSON содержит некорректный JSON.');
+  }
+
+  var result = ykCreatePaymentReturn(orderId, items, reason);
+  properties.deleteProperty('YK_RETURN_ORDER_ID');
+  properties.deleteProperty('YK_RETURN_ITEMS_JSON');
+  properties.deleteProperty('YK_RETURN_REASON');
+  Logger.log('Возврат: ' + JSON.stringify(result));
+  return result;
+}
+
+
+/**
+ * No-argument retry entry point for Apps Script Editor.
+ * Set YK_RETURN_ID to a value from the "Возвраты онлайн" sheet.
+ */
+function ykRetryPaymentReturnFromScriptProperties() {
+  var properties = PropertiesService.getScriptProperties();
+  var returnId = String(properties.getProperty('YK_RETURN_ID') || '').trim();
+  if (!returnId) {
+    throw new Error('Задайте YK_RETURN_ID в Script Properties.');
+  }
+
+  var result = ykRetryPaymentReturn(returnId);
+  properties.deleteProperty('YK_RETURN_ID');
+  Logger.log('Результат повторной обработки возврата: ' + JSON.stringify(result));
+  return result;
+}
+
+
+/**
+ * Retries or refreshes one return by its saved ID. The original idempotence
+ * key is reused, so an uncertain network response cannot create a duplicate.
+ */
+function ykRetryPaymentReturn(returnId) {
+  var config = ykGetConfig_();
+  var validReturnId = String(returnId || '').trim();
+  if (!validReturnId) throw new Error('Укажите ID возврата.');
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+
+  try {
+    var sheet = ykGetReturnsSheet_(config, false);
+    if (!sheet) throw new Error('Лист «Возвраты онлайн» не найден.');
+
+    var rowNumber = ykFindReturnRowById_(sheet, validReturnId);
+    if (!rowNumber) throw new Error('Возврат не найден.');
+
+    var record = ykReadReturnRow_(sheet, rowNumber);
+    if (record.refundStatus === 'succeeded') {
+      ykRestoreReturnedStockForRow_(sheet, rowNumber);
+      return ykReturnResult_(sheet, rowNumber);
+    }
+    if (record.refundStatus === 'canceled' || record.refundStatus === 'rejected') {
+      throw new Error(
+        'Возврат отклонён или отменён YooKassa. Проверьте причину в листе «Возвраты онлайн»; ' +
+        'автоматическое повторение запрещено.'
+      );
+    }
+
+    if (record.refundId) {
+      var refund = ykApiRequest_(
+        'get', '/refunds/' + encodeURIComponent(record.refundId), null, null, config
+      );
+      ykApplyPaymentReturnResult_(sheet, rowNumber, refund);
+      return ykReturnResult_(sheet, rowNumber);
+    }
+
+    return ykSubmitPaymentReturn_(config, sheet, rowNumber);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+
+function ykGetReturnsSheet_(config, createIfMissing) {
+  var spreadsheet = SpreadsheetApp.openById(config.spreadsheetId);
+  var sheet = spreadsheet.getSheetByName(YK_RETURN_SHEET_NAME_);
+
+  if (!sheet && !createIfMissing) return null;
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(YK_RETURN_SHEET_NAME_);
+    sheet.getRange(1, 1, 1, YK_RETURN_HEADERS_.length)
+      .setValues([YK_RETURN_HEADERS_]);
+    sheet.setFrozenRows(1);
+    sheet.getRange(2, YK_RETURN_COLUMN_.amount + 1, Math.max(sheet.getMaxRows() - 1, 1), 1)
+      .setNumberFormat('#,##0.00');
+    return sheet;
+  }
+
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, YK_RETURN_HEADERS_.length)
+      .setValues([YK_RETURN_HEADERS_]);
+    sheet.setFrozenRows(1);
+    return sheet;
+  }
+
+  var actual = sheet.getRange(1, 1, 1, YK_RETURN_HEADERS_.length)
+    .getDisplayValues()[0]
+    .map(function(value) { return String(value || '').trim(); });
+  if (!YK_RETURN_HEADERS_.every(function(header, index) {
+    return actual[index] === header;
+  })) {
+    throw new Error(
+      'Структура листа «Возвраты онлайн» не распознана. Данные не изменены.'
+    );
+  }
+  return sheet;
+}
+
+
+function ykFindPaymentRowByOrderId_(sheet, orderId) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+
+  var match = sheet.getRange(
+    2, YK_PAYMENT_COLUMN_.orderId + 1, lastRow - 1, 1
+  ).createTextFinder(String(orderId))
+    .matchCase(true)
+    .matchEntireCell(true)
+    .findNext();
+
+  return match ? match.getRow() : 0;
+}
+
+
+function ykFindReturnRowById_(sheet, returnId) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 0;
+
+  var match = sheet.getRange(
+    2, YK_RETURN_COLUMN_.returnId + 1, lastRow - 1, 1
+  ).createTextFinder(String(returnId))
+    .matchCase(true)
+    .matchEntireCell(true)
+    .findNext();
+
+  return match ? match.getRow() : 0;
+}
+
+
+function ykReadReturnRow_(sheet, rowNumber) {
+  var values = sheet.getRange(
+    rowNumber, 1, 1, YK_RETURN_HEADERS_.length
+  ).getValues()[0];
+
+  return {
+    returnId: String(values[YK_RETURN_COLUMN_.returnId] || ''),
+    orderId: String(values[YK_RETURN_COLUMN_.orderId] || ''),
+    paymentId: String(values[YK_RETURN_COLUMN_.paymentId] || ''),
+    refundId: String(values[YK_RETURN_COLUMN_.refundId] || ''),
+    amount: Number(values[YK_RETURN_COLUMN_.amount]),
+    currency: String(values[YK_RETURN_COLUMN_.currency] || ''),
+    composition: String(values[YK_RETURN_COLUMN_.composition] || ''),
+    reason: String(values[YK_RETURN_COLUMN_.reason] || ''),
+    refundStatus: String(values[YK_RETURN_COLUMN_.refundStatus] || ''),
+    physicalReturn: String(values[YK_RETURN_COLUMN_.physicalReturn] || ''),
+    stockStatus: String(values[YK_RETURN_COLUMN_.stockStatus] || ''),
+    idempotenceKey: String(values[YK_RETURN_COLUMN_.idempotenceKey] || '')
+  };
+}
+
+
+function ykUpdateReturnRow_(sheet, rowNumber, updates) {
+  var values = sheet.getRange(
+    rowNumber, 1, 1, YK_RETURN_HEADERS_.length
+  ).getValues()[0];
+  var fields = {
+    refundId: YK_RETURN_COLUMN_.refundId,
+    refundStatus: YK_RETURN_COLUMN_.refundStatus,
+    stockStatus: YK_RETURN_COLUMN_.stockStatus,
+    updatedAt: YK_RETURN_COLUMN_.updatedAt,
+    lastError: YK_RETURN_COLUMN_.lastError
+  };
+
+  Object.keys(fields).forEach(function(key) {
+    if (Object.prototype.hasOwnProperty.call(updates, key)) {
+      values[fields[key]] = updates[key] === null ? '' : updates[key];
+    }
+  });
+
+  values[YK_RETURN_COLUMN_.updatedAt] = new Date();
+  sheet.getRange(rowNumber, 1, 1, YK_RETURN_HEADERS_.length)
+    .setValues([values]);
+  SpreadsheetApp.flush();
+}
+
+
+function ykGetProviderRefunds_(config, paymentId) {
+  var results = [];
+  var cursor = '';
+  var pages = 0;
+
+  do {
+    var query = '?payment_id=' + encodeURIComponent(paymentId) + '&limit=100';
+    if (cursor) query += '&cursor=' + encodeURIComponent(cursor);
+
+    var response = ykApiRequest_('get', '/refunds' + query, null, null, config);
+    if (!response || !Array.isArray(response.items)) {
+      throw new Error('ЮKassa вернула некорректный список возвратов.');
+    }
+
+    results = results.concat(response.items);
+    cursor = String(response.next_cursor || '');
+    pages += 1;
+
+    if (pages >= 20 && cursor) {
+      throw new Error('Список возвратов превышает безопасный лимит сверки. Требуется ручная проверка.');
+    }
+  } while (cursor);
+
+  return results;
+}
+
+
+function ykReconcileKnownProviderRefunds_(sheet, orderId, paymentId, refunds) {
+  var values = sheet.getDataRange().getValues();
+  var rowsByReturnId = {};
+  var rowsByRefundId = {};
+
+  for (var i = 1; i < values.length; i += 1) {
+    if (String(values[i][YK_RETURN_COLUMN_.orderId] || '') !== orderId) continue;
+
+    var returnId = String(values[i][YK_RETURN_COLUMN_.returnId] || '');
+    var refundId = String(values[i][YK_RETURN_COLUMN_.refundId] || '');
+    if (returnId) rowsByReturnId[returnId] = i + 1;
+    if (refundId) rowsByRefundId[refundId] = i + 1;
+  }
+
+  var reservedAmount = 0;
+  refunds.forEach(function(refund) {
+    if (String(refund.payment_id || '') !== paymentId) {
+      throw new Error('В списке YooKassa обнаружен возврат, связанный с другим платежом.');
+    }
+
+    var metadataReturnId = refund.metadata
+      ? String(refund.metadata.return_id || '')
+      : '';
+    var rowNumber = rowsByRefundId[String(refund.id || '')] ||
+      (metadataReturnId ? rowsByReturnId[metadataReturnId] : 0);
+
+    if (!rowNumber) {
+      throw new Error(
+        'Для платежа уже существует возврат YooKassa, отсутствующий в листе «Возвраты онлайн» ' +
+        '(ID: ' + String(refund.id || 'неизвестен') + '). Сначала выполните ручную сверку.'
+      );
+    }
+
+    var record = ykReadReturnRow_(sheet, rowNumber);
+    var amountMatches = refund.amount &&
+      Number(refund.amount.value).toFixed(2) === record.amount.toFixed(2) &&
+      String(refund.amount.currency || '') === record.currency;
+
+    if (record.paymentId !== paymentId || !amountMatches ||
+        (metadataReturnId && metadataReturnId !== record.returnId)) {
+      throw new Error('Возврат YooKassa не совпадает с локальной записью. Автоматическая обработка остановлена.');
+    }
+
+    ykApplyPaymentReturnResult_(sheet, rowNumber, refund);
+
+    if (refund.status === 'pending' || refund.status === 'succeeded') {
+      reservedAmount += Number(refund.amount.value);
+    }
+  });
+
+  return {
+    refunds: refunds,
+    reservedAmount: Math.round(reservedAmount * 100) / 100
+  };
+}
+
+
+function ykCollectReturnedQuantities_(sheet, orderId) {
+  var returned = {};
+  var values = sheet.getDataRange().getValues();
+
+  for (var i = 1; i < values.length; i += 1) {
+    if (String(values[i][YK_RETURN_COLUMN_.orderId] || '') !== orderId) continue;
+
+    var composition = String(values[i][YK_RETURN_COLUMN_.composition] || '');
+    if (!composition) continue;
+
+    ykParseOrderComposition_(composition).forEach(function(item) {
+      returned[item.id] = (returned[item.id] || 0) + item.quantity;
+    });
+  }
+
+  return returned;
+}
+
+
+function ykValidateReturnItems_(requestedItems, originalItems, alreadyReturned) {
+  if (!Array.isArray(requestedItems) || !requestedItems.length || requestedItems.length > 50) {
+    throw new Error('Укажите от 1 до 50 возвращаемых товарных позиций.');
+  }
+
+  var originals = {};
+  originalItems.forEach(function(item) {
+    originals[item.id] = item;
+  });
+
+  var usedIds = {};
+  var result = [];
+
+  requestedItems.forEach(function(requested) {
+    if (!requested || typeof requested !== 'object' || Array.isArray(requested)) {
+      throw new Error('Некорректная позиция возврата.');
+    }
+
+    var id = String(requested.id || '').trim();
+    var quantity = Number(requested.quantity);
+    if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(id) ||
+        !Number.isInteger(quantity) || quantity < 1 || usedIds[id]) {
+      throw new Error('Некорректный ID или количество возвращаемого товара.');
+    }
+
+    var original = originals[id];
+    if (!original) throw new Error('Товар ' + id + ' отсутствует в исходном онлайн-заказе.');
+
+    var remaining = original.quantity - (alreadyReturned[id] || 0);
+    if (quantity > remaining) {
+      throw new Error(
+        'Нельзя вернуть ' + quantity + ' шт. товара ' + id +
+        ': по заказу осталось вернуть не более ' + Math.max(remaining, 0) + ' шт.'
+      );
+    }
+
+    usedIds[id] = true;
+    var unitPriceMinor = Math.round(original.unit_price * 100);
+    var totalMinor = unitPriceMinor * quantity;
+    result.push({
+      id: id,
+      name: original.name,
+      quantity: quantity,
+      unit_price: unitPriceMinor / 100,
+      total: totalMinor / 100
+    });
+  });
+
+  return result;
+}
+
+
+function ykCalculateReturnAmount_(items) {
+  var totalMinor = items.reduce(function(sum, item) {
+    return sum + Math.round(item.total * 100);
+  }, 0);
+  return totalMinor / 100;
+}
+
+
+function ykGetUnsubmittedReturnAmount_(sheet, orderId) {
+  var values = sheet.getDataRange().getValues();
+  var totalMinor = 0;
+
+  for (var i = 1; i < values.length; i += 1) {
+    if (String(values[i][YK_RETURN_COLUMN_.orderId] || '') !== orderId) continue;
+
+    var refundId = String(values[i][YK_RETURN_COLUMN_.refundId] || '');
+    var status = String(values[i][YK_RETURN_COLUMN_.refundStatus] || '');
+    if (!refundId && (status === 'creating' || status === 'creation_failed')) {
+      totalMinor += Math.round(Number(values[i][YK_RETURN_COLUMN_.amount]) * 100);
+    }
+  }
+
+  return totalMinor / 100;
+}
+
+
+function ykSubmitPaymentReturn_(config, sheet, rowNumber) {
+  var record = ykReadReturnRow_(sheet, rowNumber);
+
+  if (record.refundId) {
+    var existingRefund = ykApiRequest_(
+      'get', '/refunds/' + encodeURIComponent(record.refundId), null, null, config
+    );
+    ykApplyPaymentReturnResult_(sheet, rowNumber, existingRefund);
+    return ykReturnResult_(sheet, rowNumber);
+  }
+
+  var payload = {
+    payment_id: record.paymentId,
+    amount: {
+      value: record.amount.toFixed(2),
+      currency: record.currency
+    },
+    description: 'Возврат по заказу ' + record.orderId + '; возврат ' + record.returnId,
+    metadata: {
+      order_id: record.orderId,
+      return_id: record.returnId
+    }
+  };
+
+  try {
+    var refund = ykApiRequest_(
+      'post', '/refunds', payload, record.idempotenceKey, config
+    );
+    ykApplyPaymentReturnResult_(sheet, rowNumber, refund);
+  } catch (error) {
+    var httpStatus = Number(error && error.httpStatus || 0);
+    var rejected = httpStatus >= 400 && httpStatus < 500 && httpStatus !== 429;
+
+    ykUpdateReturnRow_(sheet, rowNumber, {
+      refundStatus: rejected ? 'rejected' : 'creation_failed',
+      stockStatus: rejected
+        ? 'Требуется ручная проверка: YooKassa отклонила возврат'
+        : 'Ожидает повторной отправки',
+      lastError: safeSheetText_(String(error.message || error).slice(0, 500))
+    });
+  }
+
+  return ykReturnResult_(sheet, rowNumber);
+}
+
+
+function ykApplyPaymentReturnResult_(sheet, rowNumber, refund) {
+  var record = ykReadReturnRow_(sheet, rowNumber);
+  var amountMatches = refund.amount &&
+    Number(refund.amount.value).toFixed(2) === record.amount.toFixed(2) &&
+    String(refund.amount.currency || '') === record.currency;
+
+  if (!refund.id || String(refund.payment_id || '') !== record.paymentId ||
+      !amountMatches ||
+      ['pending', 'succeeded', 'canceled'].indexOf(String(refund.status || '')) === -1) {
+    throw new Error('Ответ YooKassa по возврату не совпадает с локальной записью.');
+  }
+
+  if (refund.status === 'pending') {
+    ykUpdateReturnRow_(sheet, rowNumber, {
+      refundId: refund.id,
+      refundStatus: 'pending',
+      stockStatus: 'Ожидает подтверждения YooKassa',
+      lastError: ''
+    });
+    return;
+  }
+
+  if (refund.status === 'canceled') {
+    var cancellation = refund.cancellation_details
+      ? String(refund.cancellation_details.party || '') + ': ' +
+        String(refund.cancellation_details.reason || '')
+      : 'Причина не указана';
+
+    ykUpdateReturnRow_(sheet, rowNumber, {
+      refundId: refund.id,
+      refundStatus: 'canceled',
+      stockStatus: 'Не восстановлен: требуется ручная проверка',
+      lastError: safeSheetText_(cancellation)
+    });
+    return;
+  }
+
+  ykUpdateReturnRow_(sheet, rowNumber, {
+    refundId: refund.id,
+    refundStatus: 'succeeded',
+    stockStatus: 'Восстановление остатка',
+    lastError: ''
+  });
+
+  try {
+    ykRestoreReturnedStockForRow_(sheet, rowNumber);
+  } catch (error) {
+    ykUpdateReturnRow_(sheet, rowNumber, {
+      stockStatus: 'Ошибка восстановления: требуется повторная обработка',
+      lastError: safeSheetText_(String(error.message || error).slice(0, 500))
+    });
+  }
+}
+
+
+function ykRestoreReturnedStockForRow_(sheet, rowNumber) {
+  var record = ykReadReturnRow_(sheet, rowNumber);
+  if (record.refundStatus !== 'succeeded') {
+    throw new Error('Физический остаток можно восстановить только после успешного возврата денег.');
+  }
+  if (record.stockStatus === 'Восстановлен') return;
+
+  var items = ykParseOrderComposition_(record.composition);
+  ykRestoreReturnedStock_(record.returnId, items);
+
+  ykUpdateReturnRow_(sheet, rowNumber, {
+    stockStatus: 'Восстановлен',
+    lastError: ''
+  });
+}
+
+
+function ykRestoreReturnedStock_(returnId, items) {
+  items.forEach(function(item) {
+    ykApplyReturnStockMovement_(returnId, item);
+  });
+}
+
+
+function ykApplyReturnStockMovement_(returnId, item) {
+  var spreadsheet = getSpreadsheet_();
+  var movements = getStockMovementsSheet_(spreadsheet, true);
+  var operationId = 'return:' + returnId + ':' + item.id;
+  var lastRow = movements.getLastRow();
+  var movementRow = 0;
+
+  if (lastRow >= 2) {
+    var match = movements.getRange(2, 1, lastRow - 1, 1)
+      .createTextFinder(operationId)
+      .matchCase(true)
+      .matchEntireCell(true)
+      .findNext();
+    if (match) movementRow = match.getRow();
+  }
+
+  var product = getInventorySnapshot_()[item.id];
+  if (!product) throw new Error('Товар ' + item.id + ' отсутствует в текущем каталоге.');
+  if (!Number.isInteger(item.quantity) || item.quantity < 1) {
+    throw new Error('Некорректное количество для восстановления остатка.');
+  }
+
+  if (!movementRow) {
+    movements.appendRow([
+      operationId, returnId, 'return', item.id, item.quantity,
+      product.stock, product.stock + item.quantity, 'Ожидает применения', new Date()
+    ]);
+    SpreadsheetApp.flush();
+    movementRow = movements.getLastRow();
+  }
+
+  var movement = movements.getRange(movementRow, 1, 1, 9).getValues()[0];
+  var beforeStock = Number(movement[5]);
+  var afterStock = Number(movement[6]);
+
+  if (Number(movement[4]) !== item.quantity ||
+      String(movement[2] || '') !== 'return') {
+    throw new Error('Запись возврата в журнале движения склада не совпадает с операцией.');
+  }
+  if (String(movement[7] || '') === 'Применено') return;
+
+  product = getInventorySnapshot_()[item.id];
+  if (product.stock === afterStock) {
+    movements.getRange(movementRow, 8).setValue('Применено');
+    SpreadsheetApp.flush();
+    return;
+  }
+  if (product.stock !== beforeStock) {
+    throw new Error(
+      'Остаток товара ' + product.name +
+      ' изменился во время возврата. Требуется ручная сверка.'
+    );
+  }
+
+  spreadsheet.getSheetByName(CONFIG.CATALOG_SHEET_NAME)
+    .getRange(product.rowNumber, product.stockColumn)
+    .setValue(afterStock);
+  SpreadsheetApp.flush();
+  movements.getRange(movementRow, 8).setValue('Применено');
+  SpreadsheetApp.flush();
+}
+
+
+function ykReturnResult_(sheet, rowNumber) {
+  var record = ykReadReturnRow_(sheet, rowNumber);
+  return {
+    return_id: record.returnId,
+    order_id: record.orderId,
+    payment_id: record.paymentId,
+    refund_id: record.refundId,
+    amount: record.amount.toFixed(2),
+    currency: record.currency,
+    refund_status: record.refundStatus,
+    stock_status: record.stockStatus
+  };
+}
+
+
+/**
+ * Reconciles pending refunds and resumes any stock restoration interrupted
+ * after YooKassa already confirmed the refund.
+ */
+function ykReconcilePendingRefunds_(config) {
+  var sheet = ykGetReturnsSheet_(config, false);
+  if (!sheet || sheet.getLastRow() < 2) return 0;
+
+  var lock = LockService.getScriptLock();
+  var acquiredLock = !lock.hasLock();
+  if (acquiredLock) lock.waitLock(15000);
+
+  try {
+    var values = sheet.getDataRange().getValues();
+    var checked = 0;
+
+    for (var i = values.length - 1; i >= 1 && checked < 20; i -= 1) {
+      var rowNumber = i + 1;
+      var record = ykReadReturnRow_(sheet, rowNumber);
+      var shouldCheck = record.refundStatus === 'pending' ||
+        record.refundStatus === 'creating' ||
+        record.refundStatus === 'creation_failed' ||
+        (record.refundStatus === 'succeeded' && record.stockStatus !== 'Восстановлен');
+
+      if (!shouldCheck) continue;
+      checked += 1;
+
+      try {
+        if (record.refundStatus === 'succeeded') {
+          ykRestoreReturnedStockForRow_(sheet, rowNumber);
+        } else if (record.refundId) {
+          var refund = ykApiRequest_(
+            'get', '/refunds/' + encodeURIComponent(record.refundId), null, null, config
+          );
+          ykApplyPaymentReturnResult_(sheet, rowNumber, refund);
+        } else {
+          ykSubmitPaymentReturn_(config, sheet, rowNumber);
+        }
+      } catch (error) {
+        ykUpdateReturnRow_(sheet, rowNumber, {
+          lastError: safeSheetText_(String(error.message || error).slice(0, 500))
+        });
+        console.error('Payment return reconciliation failed:', record.returnId, error);
+      }
+    }
+
+    return checked;
+  } finally {
+    if (acquiredLock) lock.releaseLock();
+  }
+}
 
 function ykRetryFailedPaymentCreation_(config, sheet, rowNumber) {
   var lock = LockService.getScriptLock();
@@ -2159,10 +2964,12 @@ function ykApiRequest_(method, path, payload, idempotenceKey, config) {
   }
 
   if (statusCode < 200 || statusCode >= 300) {
-    throw new Error(
+    var apiError = new Error(
       'YooKassa API error: ' +
       (result.description || result.message || ('HTTP ' + statusCode))
     );
+    apiError.httpStatus = statusCode;
+    throw apiError;
   }
 
   return result;
