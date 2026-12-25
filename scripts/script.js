@@ -412,7 +412,7 @@ function requestProductStock(productId) {
           </div>
           <div class="product-part info-main">
             <div class="info-content">
-              <span class="product-status ${escapeHtml(product.statusClass)}">${escapeHtml(product.stock === null ? 'Наличие уточняется' : product.availabilityStatus === 'В наличии' ? 'В наличии: ' + product.stock + ' шт.' : product.availabilityStatus)}</span>
+              <span class="product-status ${escapeHtml(product.statusClass)}">${escapeHtml(product.stock === null ? 'Наличие уточняется' : product.availabilityStatus)}</span>
               <h3>${escapeHtml(product.name)}</h3>
               <p>${escapeHtml(product.description)}</p>
               <div class="product-price-wrapper">
