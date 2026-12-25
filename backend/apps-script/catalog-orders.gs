@@ -789,7 +789,7 @@ function isValidCatalogProduct(product) {
   if (!product['Фото товара']) return false;
   if (!product['Фото комплектации']) return false;
   if (!Number.isFinite(product['Порядок'])) return false;
-  if (!Number.isInteger(product['Остаток']) || product['Остаток'] < 0) return false;
+  if (!Number.isInteger(product['Доступно']) || product['Доступно'] < 0) return false;
 
   return true;
 }
