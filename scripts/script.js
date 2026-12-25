@@ -498,7 +498,6 @@ function requestProductStock(productId) {
 
     orderFormInitialized = true;
     const cart = new Map();
-    let cartNotice = '';
     let lastFocusedElement = null;
     let isCartOpen = false;
     let activeRequestId = '';
@@ -707,11 +706,7 @@ function requestProductStock(productId) {
             if (availableQuantity > 0) {
               const quantity = Math.min(item.quantity, availableQuantity);
               cart.set(item.id, quantity);
-              if (quantity < item.quantity) {
-                cartNotice = 'Количество в корзине было скорректировано по текущему остатку.';
-              }
             } else {
-              cartNotice = 'Некоторые товары удалены из корзины: их больше нет в наличии.';
             }
           }
         });
@@ -783,14 +778,6 @@ function requestProductStock(productId) {
           </div>
         `).join('');
       }
-
-      if (cartNotice) {
-        orderCartItems.insertAdjacentHTML(
-          'beforeend',
-          '<p class="order-cart__notice" role="status">' + escapeHtml(cartNotice) + '</p>'
-        );
-      }
-
       orderCartTotal.textContent = `${formatPrice(getCartTotal())}`;
     }
 
@@ -816,7 +803,6 @@ function requestProductStock(productId) {
       if (!product || product.status !== 'В наличии' || product.stock === null || product.stock <= 0 || stockCheckInProgress.has(productId)) return;
 
       stockCheckInProgress.add(productId);
-      cartNotice = '';
       renderCatalog();
       renderCart();
 
@@ -830,7 +816,6 @@ function requestProductStock(productId) {
             isCartOpen = false;
             setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, false);
           }
-          cartNotice = 'Этот товар больше недоступен и был удалён из корзины.';
           return;
         }
         const currentQuantity = cart.get(productId) || 0;
@@ -844,16 +829,10 @@ function requestProductStock(productId) {
             isCartOpen = false;
             setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, false);
           }
-          cartNotice = available === 0
-            ? 'Товар закончился и был удалён из корзины.'
-            : 'Количество в корзине скорректировано: доступно ' + available + ' шт.';
           return;
         }
 
         if (available <= currentQuantity) {
-          cartNotice = available === 0
-            ? 'Этот товар закончился. Добавить его в корзину нельзя.'
-            : 'Доступно ' + available + ' шт. — это количество уже находится в корзине.';
           return;
         }
 
@@ -863,7 +842,6 @@ function requestProductStock(productId) {
         isCartOpen = true;
         setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, window.innerWidth <= 600);
       } catch (error) {
-        cartNotice = error.message || 'Не удалось проверить остаток. Попробуйте ещё раз.';
       } finally {
         stockCheckInProgress.delete(productId);
         renderCatalog();
@@ -891,7 +869,6 @@ function requestProductStock(productId) {
         if (stockCheckInProgress.has(productId)) return;
         const quantity = Math.max(1, cart.get(productId) - 1);
         cart.set(productId, quantity);
-        cartNotice = '';
         clearPendingPayment();
         saveCart();
         renderCart();
@@ -900,7 +877,6 @@ function requestProductStock(productId) {
 
       if (stockCheckInProgress.has(productId)) return;
       stockCheckInProgress.add(productId);
-      cartNotice = '';
       renderCart();
 
       try {
@@ -914,7 +890,6 @@ function requestProductStock(productId) {
             isCartOpen = false;
             setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, false);
           }
-          cartNotice = 'Этот товар больше недоступен и был удалён из корзины.';
           return;
         }
         const currentQuantity = cart.get(productId) || 0;
@@ -928,14 +903,10 @@ function requestProductStock(productId) {
             isCartOpen = false;
             setBodyScrollLock(SCROLL_LOCKS.MOBILE_CART, false);
           }
-          cartNotice = available > 0
-            ? 'Количество в корзине скорректировано: доступно ' + available + ' шт.'
-            : 'Товар закончился и был удалён из корзины.';
           return;
         }
 
         if (currentQuantity >= available || currentQuantity >= CONFIG.MAX_QUANTITY) {
-          cartNotice = 'Доступно ' + available + ' шт. — увеличить количество нельзя.';
           return;
         }
 
@@ -943,7 +914,6 @@ function requestProductStock(productId) {
         clearPendingPayment();
         saveCart();
       } catch (error) {
-        cartNotice = error.message || 'Не удалось проверить остаток. Попробуйте ещё раз.';
       } finally {
         stockCheckInProgress.delete(productId);
         renderCart();
@@ -1295,11 +1265,7 @@ function requestProductStock(productId) {
               if (availableQuantity > 0) {
                 const quantity = Math.min(item.quantity, availableQuantity);
                 cart.set(item.id, quantity);
-                if (quantity < item.quantity) {
-                  cartNotice = 'Количество в корзине скорректировано по текущему остатку.';
-                }
               } else {
-                cartNotice = 'Некоторые товары удалены из корзины: их больше нет в наличии.';
               }
             }
           });
