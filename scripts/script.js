@@ -139,8 +139,8 @@
         price,
         stock,
         status,
-        availabilityStatus: status === 'В наличии' && stock === 0 ? 'Нет в наличии' : status,
-        statusClass: getStatusClass(status === 'В наличии' && stock === 0 ? 'Нет в наличии' : status),
+        availabilityStatus: stock === 0 ? 'Под заказ' : status,
+        statusClass: getStatusClass(stock === 0 ? 'Под заказ' : status),
         image: {
           desktop: desktopImage,
           mobile: mobileImage,
@@ -329,7 +329,7 @@ function requestProductStock(productId) {
               <span class="price-label">Цена за комплект:</span>
               <span class="product-price">${formatPrice(product.price)}</span>
             </div>
-            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' || stockCheckInProgress.has(id) ? ' disabled' : ''}>${stockCheckInProgress.has(id) ? 'Проверяем...' : product.status !== 'В наличии' ? 'Недоступно' : product.stock !== null && product.stock > 0 ? 'В корзину' : 'Проверить наличие'}</button>
+            <button class="btn btn-primary product-order-btn" type="button" data-product-id="${escapeHtml(id)}"${product.status !== 'В наличии' || product.stock === null || product.stock <= 0 || stockCheckInProgress.has(id) ? ' disabled' : ''}>${stockCheckInProgress.has(id) ? 'Проверяем...' : 'В корзину'}</button>
           </div>
         </div>
         <div class="product-part photo-kit">
@@ -801,8 +801,8 @@ function requestProductStock(productId) {
 
       product.stock = stockInfo.available;
       product.status = stockInfo.status;
-      product.availabilityStatus = stockInfo.status === 'В наличии' && stockInfo.available === 0
-        ? 'Нет в наличии'
+      product.availabilityStatus = stockInfo.available === 0
+        ? 'Под заказ'
         : stockInfo.status;
       product.statusClass = getStatusClass(product.availabilityStatus);
       renderCatalog();
@@ -813,7 +813,7 @@ function requestProductStock(productId) {
 
     async function addProduct(productId) {
       const product = PRODUCTS[productId];
-      if (!product || product.status !== 'В наличии' || stockCheckInProgress.has(productId)) return;
+      if (!product || product.status !== 'В наличии' || product.stock === null || product.stock <= 0 || stockCheckInProgress.has(productId)) return;
 
       stockCheckInProgress.add(productId);
       cartNotice = '';
