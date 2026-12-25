@@ -1478,6 +1478,40 @@ function requestProductStock(productId) {
         return;
       }
 
+      const formData = new FormData(orderForm);
+      const pendingFingerprintPayload = {
+        website: String(formData.get('fax_number') || '').trim(),
+        items: selectedBeforeRefresh.map((item) => ({
+          id: item.id,
+          quantity: item.quantity
+        })),
+        name: String(formData.get('name') || '').trim(),
+        phone: String(formData.get('phone') || '').trim(),
+        address: String(formData.get('address') || '').trim(),
+        comment: String(formData.get('comment') || '').trim()
+      };
+
+      if (isOnlinePayment) {
+        pendingFingerprintPayload.email = String(formData.get('email') || '').trim();
+      }
+
+      const pendingRequestFingerprint = JSON.stringify({
+        ...pendingFingerprintPayload,
+        checkoutMethod: checkoutMethod
+      });
+
+      // A pending payment already owns a stock reservation. Reopen its original
+      // confirmation link instead of treating its reserved units as backorder.
+      if (isOnlinePayment && pendingPaymentConfirmationUrl &&
+          pendingPaymentFingerprint === pendingRequestFingerprint) {
+        openPaymentPopup();
+        return;
+      }
+
+      if (isOnlinePayment && pendingPaymentConfirmationUrl) {
+        clearPendingPayment();
+      }
+
       const selectionSignature = function(items) {
         return JSON.stringify(items.map(function(item) {
           return { id: item.id, quantity: item.quantity };
@@ -1485,10 +1519,10 @@ function requestProductStock(productId) {
       };
       const expectedSelection = selectionSignature(selectedBeforeRefresh);
 
-      // Refresh each cart product before splitting the request. Server validation
-      // remains authoritative and repeats the check under the spreadsheet lock.
+      // Refresh only the group being submitted. The other group may contain
+      // units reserved by this same browser's pending YooKassa payment.
       try {
-        await Promise.all(getCartItems().map(function(item) {
+        await Promise.all(selectedBeforeRefresh.map(function(item) {
           return refreshProductStock(item.id);
         }));
       } catch (error) {
@@ -1522,7 +1556,6 @@ function requestProductStock(productId) {
         return;
       }
 
-      const formData = new FormData(orderForm);
       const payload = {
         website: String(formData.get('fax_number') || '').trim(),
         items: selectedItems.map((item) => ({
@@ -1545,14 +1578,6 @@ function requestProductStock(productId) {
         ...payload,
         checkoutMethod: checkoutMethod
       });
-
-      if (isOnlinePayment && pendingPaymentConfirmationUrl) {
-        if (pendingPaymentFingerprint === requestFingerprint) {
-          openPaymentPopup();
-          return;
-        }
-        clearPendingPayment();
-      }
 
       const submittedPaymentRevision = paymentRevision;
       let turnstileToken = '';
