@@ -617,6 +617,17 @@ section {
   min-width: 205px;
 }
 
+.product-order-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.product-order-btn:disabled:hover {
+  background-color: var(--accent);
+  transform: none;
+  box-shadow: none;
+}
+
 .contacts {
   background-color: var(--bg-dark)
 }
