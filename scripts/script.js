@@ -42,6 +42,7 @@
     CART_STORAGE_KEY: 'e-hookah-cart',
     MAX_QUANTITY: 99,
     CATALOG_TIMEOUT_MS: 30000,
+    CONSENT_TIMEOUT_MS: 15000,
     ORDER_TIMEOUT_MS: 20000,
     STOCK_TIMEOUT_MS: 30000
   };
@@ -1830,12 +1831,15 @@ function requestProductStock(productId) {
     const acceptButton = document.getElementById('cookieConsentAccept');
     const detailsLinks = document.querySelectorAll('[data-cookie-consent-open]');
     const detailsModal = document.getElementById('cookieConsentDetails');
+    const consentContent = document.getElementById('cookieConsentDetailsContent');
     const modalDialog = detailsModal ? detailsModal.querySelector('.cookie-consent-modal__dialog') : null;
     const modalCloseButtons = detailsModal ? detailsModal.querySelectorAll('button.cookie-consent-modal__close[data-cookie-consent-close]') : [];
     let previousFocus = null;
     let previousBodyOverflow = '';
+    let consentDocumentLoaded = false;
+    let consentDocumentLoading = false;
 
-    if (!banner || !acceptButton || !detailsModal || !modalDialog) return;
+    if (!banner || !acceptButton || !detailsModal || !consentContent || !modalDialog) return;
 
     let consentAccepted = false;
 
@@ -1859,6 +1863,88 @@ function requestProductStock(productId) {
       });
     }
 
+    function showConsentLoadError() {
+      consentContent.replaceChildren();
+
+      const message = document.createElement('p');
+      message.setAttribute('role', 'status');
+      message.textContent = 'Не удалось загрузить текст согласия. Проверьте подключение и попробуйте ещё раз.';
+
+      const retryButton = document.createElement('button');
+      retryButton.className = 'btn btn-primary';
+      retryButton.type = 'button';
+      retryButton.textContent = 'Повторить загрузку';
+      retryButton.addEventListener('click', loadConsentDocument);
+
+      consentContent.append(message, retryButton);
+    }
+
+    function loadConsentDocument() {
+      if (consentDocumentLoaded || consentDocumentLoading) return;
+
+      if (!CONFIG.CATALOG_ENDPOINT) {
+        showConsentLoadError();
+        return;
+      }
+
+      consentDocumentLoading = true;
+      consentContent.textContent = 'Загружаем текст согласия...';
+
+      const callbackName = 'eHookahConsent_' + createOrderRequestId();
+      const script = document.createElement('script');
+      const url = new URL(CONFIG.CATALOG_ENDPOINT);
+      let finished = false;
+      let timeoutId = null;
+
+      function cleanup() {
+        if (finished) return;
+        finished = true;
+
+        if (timeoutId) window.clearTimeout(timeoutId);
+        delete window[callbackName];
+        script.remove();
+        consentDocumentLoading = false;
+      }
+
+      function fail(error) {
+        cleanup();
+        if (error) console.error('Не удалось загрузить документ согласия из Google Apps Script:', error);
+        showConsentLoadError();
+      }
+
+      window[callbackName] = function(result) {
+        if (finished) return;
+
+        if (!result || result.success !== true ||
+            typeof result.html !== 'string' ||
+            !result.html.trim() ||
+            result.html.length > 50000 ||
+            !result.html.includes('id="cookieConsentModalTitle"')) {
+          fail(new Error('Google Apps Script вернул некорректный документ согласия.'));
+          return;
+        }
+
+        // HTML документа формируется в исходном коде нашего Apps Script и не содержит пользовательского ввода.
+        consentContent.innerHTML = result.html;
+        consentDocumentLoaded = true;
+        cleanup();
+      };
+
+      url.searchParams.set('action', 'cookie_consent');
+      url.searchParams.set('callback', callbackName);
+
+      script.onerror = function() {
+        fail(new Error('Не удалось выполнить JSONP-запрос документа согласия.'));
+      };
+
+      timeoutId = window.setTimeout(function() {
+        fail(new Error('Превышено время ожидания документа согласия.'));
+      }, CONFIG.CONSENT_TIMEOUT_MS);
+
+      script.src = url.toString();
+      document.head.appendChild(script);
+    }
+
     if (detailsLinks.length > 0) {
       function openDetailsModal() {
         if (!detailsModal.hidden) return;
@@ -1868,6 +1954,8 @@ function requestProductStock(productId) {
         detailsModal.hidden = false;
         detailsModal.setAttribute('aria-hidden', 'false');
         document.body.style.overflow = 'hidden';
+
+        loadConsentDocument();
 
         const firstFocusableElement = detailsModal.querySelector(
           'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
