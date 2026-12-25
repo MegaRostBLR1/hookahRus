@@ -980,7 +980,7 @@ function ykCreatePaymentReturn(orderId, requestedItems, reason) {
       '',
       refundAmount.toFixed(2),
       currency,
-      ykBuildOrderComposition_(returnItems),
+      safeSheetText_(ykBuildOrderComposition_(returnItems)),
       safeSheetText_(returnReason),
       'creating',
       'Принят и проверен',
