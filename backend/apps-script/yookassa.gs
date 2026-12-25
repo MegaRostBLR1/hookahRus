@@ -876,6 +876,11 @@ function ykRetryFailedPaymentCreation_(config, sheet, rowNumber) {
   }
 }
 
+function installPaymentReconciliationTrigger() {
+  ykInstallPaymentReconciliationTrigger_();
+  Logger.log('Триггер сверки платежей установлен (интервал 5 минут) или уже существовал.');
+}
+
 function ykInstallPaymentReconciliationTrigger_() {
   var handler = 'ykReconcilePendingPayments_';
   var exists = ScriptApp.getProjectTriggers().some(function(trigger) {
