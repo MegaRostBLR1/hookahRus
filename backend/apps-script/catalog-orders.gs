@@ -1113,6 +1113,14 @@ function setupInventoryTracking() {
   return 'Склад подготовлен. Заполните реальные значения в колонке «Остаток».';
 }
 
+/**
+ * Public entry point for preparing all inventory sheets from the Apps Script editor.
+ * Safe to run again: existing stock values and existing sheets are preserved.
+ */
+function setupStockInfrastructure() {
+  return setupInventoryTracking();
+}
+
 
 function getInventorySnapshot_() {
   const spreadsheet = getSpreadsheet_();
