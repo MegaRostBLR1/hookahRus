@@ -1053,7 +1053,7 @@ function requestProductStock(productId) {
     function removeProduct(productId) {
       if (!cart.has(productId)) return;
       cart.delete(productId);
-      clearPendingPayment();
+      cartErrorMessage = '';
       saveCart();
 
       if (cart.size === 0) {

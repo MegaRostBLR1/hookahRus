@@ -697,6 +697,10 @@ function getCatalog() {
     const sortOrder = hasSortOrder ? Number(rawSortOrder) : i;
 
     const rawStatus = String(row[indexes['Статус']] || '').trim();
+    if (['В наличии', 'Под заказ', 'Нет в наличии'].indexOf(rawStatus) === -1) {
+      console.warn('Пропущен товар с некорректным статусом: ' + (i + 1));
+      continue;
+    }
     const available = Math.max(0, Number(row[indexes['Остаток']]) - (reservedQuantities[id] || 0));
     const status = rawStatus === 'Нет в наличии'
       ? 'Нет в наличии'

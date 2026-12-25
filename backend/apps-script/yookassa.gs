@@ -1885,7 +1885,8 @@ function ykReadCatalog_(config) {
     if (!id && !name) return;
 
     if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(id) || !name ||
-        !Number.isFinite(price) || price <= 0 || !status ||
+        !Number.isFinite(price) || price <= 0 ||
+        ['В наличии', 'Под заказ', 'Нет в наличии'].indexOf(rawStatus) === -1 ||
         !Number.isInteger(stock) || stock < 0) {
       console.warn('YooKassa catalog row skipped:', index + 2);
       return;
